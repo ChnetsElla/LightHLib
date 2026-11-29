@@ -8,6 +8,8 @@
 		"QuadInstanceMixin",
 		"EntityRendererMixin",
 		"EntityRenderDispatcherMixin",
+		"BlockEntityRenderDispatcherMixin",
+		"FluidRendererMixin",
 		"SubmitNodeCollectionMixin",
 		"ItemFeatureRendererMixin",
 		"FirstPersonHandsRendererMixin",

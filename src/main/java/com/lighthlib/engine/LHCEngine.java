@@ -101,6 +101,11 @@ public final class LHCEngine {
 	 *  quiescence, healing dirty marks dropped while a section was still
 	 *  loading (world entry races). */
 	private final LongOpenHashSet episodeSections = new LongOpenHashSet();
+	/** Ticks this engine has been ticking in its level (grace counter for
+	 *  the world-entry safety rescan). */
+	private int ageTicks;
+	/** Whether the world-entry safety rescan already ran (once per engine). */
+	private boolean entryRescanDone;
 	/** A chunk (re)loaded since the last settle: verify all sources then. */
 	private boolean settleArmed;
 	/** Settle verification in progress (sources queued, awaiting drain). */
@@ -778,6 +783,126 @@ public final class LHCEngine {
 		this.crossThreadChecks.add(pos.asLong());
 	}
 
+	// --- mobile (entity/item) sources -----------------------------------------
+
+	/** Mobile-source bookkeeping: sync key (entity UUID) -> last emitted
+	 *  packed position (0 = none). Engine thread only (written by the
+	 *  per-tick mobile sync, same thread as the engine). */
+	private final it.unimi.dsi.fastutil.objects.Object2LongMap<Object> mobileSources =
+			new it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap<>();
+
+	/** True when a mobile source other than {@code key} currently claims the
+	 *  packed position (two glowing entities inside one block). */
+	private boolean hasOtherClaimant(long packedPos, Object key) {
+		for (it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object> e
+				: this.mobileSources.object2LongEntrySet()) {
+			if (e.getKey() != key && e.getLongValue() == packedPos) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Applies, moves or removes ({@code emission <= 0}) a mobile light
+	 * source keyed by the sync (entity UUID). Runs on the engine's own thread
+	 * once per tick per bound entity. The source cell is written directly -
+	 * the block-state-based checkNode paths know nothing about mobile
+	 * sources - and its full-payload wave (color, per-source overrides,
+	 * attenuation curves) uses the exact same machinery as block sources.
+	 *
+	 * <p>Co-located sources (two glowing entities in one block) never
+	 * collapse each other: the strongest emission stays, mirroring the
+	 * engine's dominant-source semantics. A cell killed by outside paths
+	 * (e.g. a block placed inside the entity) self-heals on the next sync
+	 * pass.</p>
+	 */
+	public void setMobileSource(Object key, BlockPos pos, int emission, int color,
+			HLightRegistry.Overrides overrides) {
+		long packed = pos == null ? 0 : pos.asLong();
+		long prev = this.mobileSources.getLong(key);
+		if (prev == packed && packed != 0 && this.levels.get(packed) == emission) {
+			return; // unchanged source: zero per-tick churn while stationary
+		}
+		// moved away (or removed): collapse the old cell unless a co-located
+		// mobile source still claims it
+		if (prev != 0 && prev != packed && !hasOtherClaimant(prev, key)) {
+			dropMobileCell(prev);
+		}
+		if (emission <= 0 || packed == 0) {
+			this.mobileSources.remove(key);
+			return;
+		}
+		this.mobileSources.put(key, packed);
+		int stored = this.levels.get(packed);
+		if (stored > emission) {
+			if (hasOtherClaimant(packed, key)) {
+				return; // a stronger mobile co-tenant owns this cell
+			}
+			// our own previous (stronger) emission is standing there, or the
+			// cell was re-lit by someone else at a level we now undercut:
+			// collapse and re-emit cleanly at the new level
+			dropMobileCell(packed);
+		}
+		// (re-)emit: register the per-source config for the render hooks, write
+		// the source cell and send the full-payload wave
+		int falloff = 0;
+		double fringeCurve = LHCEConfig.get().fringeCurve;
+		com.lighthlib.api.MathCurveFunction intensity = null;
+		com.lighthlib.api.MathCurveFunction colorCurve = null;
+		if (overrides != null && !overrides.isEmpty()) {
+			this.sourceOverrideCells.put(packed, overrides);
+			if (overrides.falloff() != null) {
+				falloff = overrides.falloff();
+			}
+			if (overrides.fringeCurve() != null) {
+				fringeCurve = overrides.fringeCurve();
+			}
+			intensity = overrides.intensityCurve();
+			colorCurve = overrides.colorCurve();
+		}
+		setLevel(packed, emission);
+		this.colors.put(packed, color & 0xFFFFFF);
+		enqueueIncrease(packed, sourceEmissionEntry(emission, falloff, fringeCurve, intensity, colorCurve));
+		this.markSectionDirty(packed);
+	}
+
+	/** Collapses a mobile source cell: removes the level, color and per-source
+	 *  records and sends the standard decrease wave (surviving neighbors
+	 * relight the area through the usual relight paths). */
+	private void dropMobileCell(long packed) {
+		int stored = this.levels.get(packed);
+		if (stored > 0) {
+			int dyingColor = this.colors.get(packed);
+			setLevel(packed, 0);
+			this.colors.remove(packed);
+			enqueueDecrease(packed, decreaseAll(stored, dyingColor));
+			this.markSectionDirty(packed);
+		}
+		this.sourceOverrideCells.remove(packed);
+	}
+
+	/** Forgets (and collapses) every mobile source the last sync pass did
+	 *  not report alive: despawned or unloaded entities leave no phantom
+	 *  light behind. Called by the sync once per tick. */
+	public void pruneMobileSources(java.util.Collection<Object> aliveKeys) {
+		if (this.mobileSources.isEmpty()) {
+			return;
+		}
+		it.unimi.dsi.fastutil.objects.ObjectIterator<it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object>> it =
+				this.mobileSources.object2LongEntrySet().iterator();
+		while (it.hasNext()) {
+			it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object> e = it.next();
+			if (!aliveKeys.contains(e.getKey())) {
+				long packed = e.getLongValue();
+				if (!hasOtherClaimant(packed, e.getKey())) {
+					dropMobileCell(packed);
+				}
+				it.remove();
+			}
+		}
+	}
+
 	/** Engine-thread consumption of {@link #requestReflood} positions. Really
 	 *  concurrent: the server command thread produces, the engine's tick
 	 *  thread consumes. */
@@ -842,6 +967,17 @@ public final class LHCEngine {
 		if (!HLightRegistry.hasAnyBindings()) {
 			return;
 		}
+		// 0. world-entry safety rescan: the chunk-load storm's per-chunk settle
+		//    episodes each race the next chunk's integration - a flood wave
+		//    stops at the then-unloaded border and an episode can drain and end
+		//    before the neighbor chunk is ready, freezing a straight-edged
+		//    truncation at the border. A single global re-verify a few seconds
+		//    after entry re-floods every source and re-affirms every touched
+		//    section in one pass; chunk loads after that keep their own settle.
+		if (!this.entryRescanDone && ++this.ageTicks > 100) {
+			this.entryRescanDone = true;
+			requestRescanAll();
+		}
 		long budget = LHCEConfig.get().nodeBudgetPerTick;
 
 		if (this.rescanAll) {
@@ -850,12 +986,14 @@ public final class LHCEngine {
 			this.scannedChunks.clear();
 		}
 
-		// 1. chunk scans
+		// 1. chunk scans (a chunk still loading stays queued: scanChunk only
+		//    consumes its entry once actually processed)
 		while (!this.pendingScans.isEmpty() && budget > 0) {
 			LongIterator it = this.pendingScans.iterator();
 			long packed = it.nextLong();
-			it.remove();
-			scanChunk(packed);
+			if (!scanChunk(packed)) {
+				break; // head chunk not integrated yet: retry next tick
+			}
 			budget -= 4096;
 		}
 
@@ -1278,19 +1416,25 @@ public final class LHCEngine {
 		}
 	}
 
-	private void scanChunk(long chunkPacked) {
+	/** Scans one chunk for HLib sources, queueing them for checkNode. Returns
+	 *  false when the chunk is not (yet) loaded - its pendingScans entry stays
+	 *  queued for a later tick instead of being dropped forever (the
+	 *  chunk-load event does not fire a second time). */
+	private boolean scanChunk(long chunkPacked) {
 		if (this.scannedChunks.contains(chunkPacked)) {
-			return;
+			this.pendingScans.remove(chunkPacked);
+			return true;
 		}
 		ChunkPos chunkPos = ChunkPos.unpack(chunkPacked);
 		int cx = chunkPos.getMinBlockX();
 		int cz = chunkPos.getMinBlockZ();
 		if (!this.level.isLoaded(this.scratchB.set(cx + 8, this.level.getMinY(), cz + 8))) {
-			return;
+			return false;
 		}
+		this.pendingScans.remove(chunkPacked);
 		this.scannedChunks.add(chunkPacked);
 		if (!HLightRegistry.hasAnyBindings()) {
-			return;
+			return true;
 		}
 		int minY = this.level.getMinY();
 		int maxY = this.level.getMaxY();
@@ -1309,6 +1453,7 @@ public final class LHCEngine {
 				}
 			}
 		}
+		return true;
 	}
 
 	// --- storage helpers ------------------------------------------------------

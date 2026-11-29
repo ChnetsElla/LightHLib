@@ -74,7 +74,10 @@ public final class HLightRegistry {
 					top.colorCurve != null ? top.colorCurve : base.colorCurve);
 		}
 
-		private Overrides sanitized() {
+		/** Clamps every field to its valid range (public: the mobile-source
+		 *  registry sanitizes runtime overrides the same way the block-side
+		 *  staged-component path does). */
+		public Overrides sanitized() {
 			if (isEmpty()) {
 				return this;
 			}

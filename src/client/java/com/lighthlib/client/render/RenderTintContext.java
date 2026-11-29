@@ -47,15 +47,14 @@ public final class RenderTintContext {
 	}
 
 	/**
-	 * True when the tessellated block or its light-sample cell itself emits
-	 * vanilla light: the surface of a vanilla (or third-party) light source
-	 * keeps its own color inside an LHCE field instead of being cross-tinted.
+	 * True when the tessellated block itself emits vanilla light: the surface
+	 * of a vanilla (or third-party) light source keeps its own color inside
+	 * an LHCE field instead of being cross-tinted. Only the source's own
+	 * model is exempt - surfaces merely adjacent to it (the ground under a
+	 * torch) tint normally.
 	 */
-	private static boolean isVanillaLightSource(Level level, BlockPos pos, Direction face) {
-		if (level.getBlockState(pos).getLightEmission() > 0) {
-			return true;
-		}
-		return level.getBlockState(pos.relative(face)).getLightEmission() > 0;
+	private static boolean isVanillaLightSource(Level level, BlockPos pos) {
+		return level.getBlockState(pos).getLightEmission() > 0;
 	}
 
 	/**
@@ -64,6 +63,9 @@ public final class RenderTintContext {
 	 * or nothing applies.
 	 */
 	public static void tint(QuadInstance instance, BakedQuad quad) {
+		if (!com.lighthlib.engine.LHCEConfig.get().enableColoredLight) {
+			return; // colored-light master switch off: brightness only
+		}
 		Object[] context = CONTEXT.get();
 		if (context == null) {
 			return;
@@ -73,7 +75,7 @@ public final class RenderTintContext {
 		if (realLevel == null) {
 			return;
 		}
-		if (isVanillaLightSource(realLevel, pos, quad.direction())) {
+		if (isVanillaLightSource(realLevel, pos)) {
 			return;
 		}
 		LHCEngine engine = LHCEngine.forLevel(realLevel);
@@ -102,6 +104,9 @@ public final class RenderTintContext {
 	 * inside a field.</p>
 	 */
 	public static void tintFapiQuad(MutableQuadView quad) {
+		if (!com.lighthlib.engine.LHCEConfig.get().enableColoredLight) {
+			return; // colored-light master switch off: brightness only
+		}
 		Object[] context = CONTEXT.get();
 		if (context == null) {
 			return;
@@ -111,7 +116,7 @@ public final class RenderTintContext {
 		if (realLevel == null) {
 			return;
 		}
-		if (isVanillaLightSource(realLevel, pos, quad.lightFace())) {
+		if (isVanillaLightSource(realLevel, pos)) {
 			return;
 		}
 		LHCEngine engine = LHCEngine.forLevel(realLevel);
@@ -145,7 +150,7 @@ public final class RenderTintContext {
 	 * comparable, so the color dissolves into the ambient exactly where the
 	 * light itself does. No early fade, no hard saturated boundary.
 	 */
-	private static int ambientMergeTint(int color, int lightByte, BlockPos pos, LHCEngine engine) {
+	public static int ambientMergeTint(int color, int lightByte, BlockPos pos, LHCEngine engine) {
 		float brightness = blockBrightness(lightByte);
 		if (brightness <= 0.0F) {
 			return -1;
@@ -166,6 +171,44 @@ public final class RenderTintContext {
 		int g = 255 - (int) ((255 - ARGB.green(color)) * share);
 		int b = 255 - (int) ((255 - ARGB.blue(color)) * share);
 		return 0xFF000000 | (r << 16) | (g << 8) | b;
+	}
+
+	/**
+	 * Fluid-vertex tint: the ambient-merge color multiply for one fluid
+	 * vertex's tint argument, resolved at the tesselated fluid cell (the
+	 * FluidRenderer tesselate window provides the context). Identity when
+	 * outside colored light or the vanilla-dominance gate rejects the sample.
+	 */
+	public static int fluidTint(int color) {
+		Object[] context = CONTEXT.get();
+		if (context == null) {
+			return color;
+		}
+		if (!com.lighthlib.engine.LHCEConfig.get().enableColoredLight) {
+			return color;
+		}
+		BlockPos pos = (BlockPos) context[1];
+		Level realLevel = ((BlockAndTintGetter) context[0]) instanceof Level direct
+				? direct : LHCEngine.clientLevel();
+		if (realLevel == null || pos == null) {
+			return color;
+		}
+		LHCEngine engine = LHCEngine.forLevel(realLevel);
+		int h = engine.getHLight(pos);
+		if (h <= 0) {
+			return color;
+		}
+		int field = engine.renderColor(pos);
+		if (field == HLightMath.WHITE_RGB) {
+			return color;
+		}
+		int vanillaByte = realLevel.getBrightness(LightLayer.BLOCK, pos) << 4;
+		int byte01 = engine.blockByteAt(pos.asLong(), h);
+		if (byte01 <= vanillaByte) {
+			return color;
+		}
+		int tint = ambientMergeTint(field, byte01, pos, engine);
+		return tint == -1 ? color : ARGB.multiply(color, tint);
 	}
 
 	/** Java replica of the (niris) lightmap block-brightness curve. */
@@ -251,6 +294,9 @@ public final class RenderTintContext {
 	/** Shared LHCE tint resolution at a world position; -1 (identity) when the
 	 *  position is outside colored light or vanilla light dominates there. */
 	private static int tintAt(BlockPos pos) {
+		if (!com.lighthlib.engine.LHCEConfig.get().enableColoredLight) {
+			return -1; // colored-light master switch off: brightness only
+		}
 		Level realLevel = LHCEngine.clientLevel();
 		if (realLevel == null) {
 			return -1;

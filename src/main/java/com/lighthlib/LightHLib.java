@@ -27,8 +27,11 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
@@ -382,6 +385,7 @@ public class LightHLib implements ModInitializer {
 		fresh.nirisExtensionCurve = live.nirisExtensionCurve;
 		fresh.enableColoredLight = live.enableColoredLight;
 		fresh.logStartupInfo = live.logStartupInfo;
+		fresh.enableColorBlending = live.enableColorBlending;
 		fresh.takeOverVanillaLighting = takeOver;
 		LHCEConfig.applyAndSave(fresh);
 		return takeOver;
@@ -401,6 +405,131 @@ public class LightHLib implements ModInitializer {
 	/** Asks the engine to rescan every known chunk of this level (e.g. after runtime bindings). */
 	public static void requestRescanAll(Level level) {
 		LightHLibImpl.requestRescanAll(level);
+	}
+
+	/**
+	 * Entry point of the global config init API: returns a chainable
+	 * {@link LightInit} builder. Each {@code setXxx} pins one global engine
+	 * configuration entry (the same entries the ModMenu screen and
+	 * {@code config/lighthlib.json} expose); entries not chained keep their
+	 * current values. {@link LightInit#build()} sanitizes, persists and swaps
+	 * the merged configuration into the live engine and returns an immutable
+	 * {@link com.lighthlib.api.GlobalLightConfig} snapshot.
+	 *
+	 * <pre>{@code
+	 * GlobalLightConfig cfg = LightHLib.init()
+	 *         .setNodeBudgetPerTick(131072)
+	 *         .setColorBlending(true)
+	 *         .build();
+	 * }</pre>
+	 */
+	public static LightInit init() {
+		return new LightInit();
+	}
+
+	// ---------------------------------------------------------------------
+	// Mobile (entity / item) light sources
+	// ---------------------------------------------------------------------
+
+	/**
+	 * Binds a colored mobile HLib light to every entity of the type: a
+	 * 16-bit source that follows the entity each tick (per-tick sync, no
+	 * phantom light on despawn). The emission function may read the entity
+	 * instance (e.g. charge-based brightness); return 0 to make it dark.
+	 *
+	 * <pre>{@code
+	 * LightHLib.HLIGHT(ModEntities.FIRE_SPIRIT, e -> e.isOnFire() ? 800 : 200,
+	 *         0xFF6600);
+	 * }</pre>
+	 */
+	public static void HLIGHT(EntityType<?> type, ToIntFunction<Entity> emission, Integer color) {
+		HLIGHT(type, emission, color, null);
+	}
+
+	/** {@link #HLIGHT(EntityType, ToIntFunction, Integer)} with per-source
+	 *  config overrides (falloff, curves, tint strength, ...). */
+	public static void HLIGHT(EntityType<?> type, ToIntFunction<Entity> emission, Integer color,
+			HLightRegistry.Overrides overrides) {
+		com.lighthlib.api.MobileLightRegistry.bindEntity(type, emission, color, overrides);
+	}
+
+	/** {@link #HLIGHT(EntityType, ToIntFunction, Integer)} with a constant
+	 *  emission level. */
+	public static void HLIGHT(EntityType<?> type, int level, Integer color) {
+		HLIGHT(type, e -> level, color, null);
+	}
+
+	/** {@link #HLIGHT(EntityType, ToIntFunction, Integer)} with the color as
+	 *  a "#RRGGBB" string. */
+	public static void HLIGHT(EntityType<?> type, ToIntFunction<Entity> emission, String colorCode) {
+		HLIGHT(type, emission, HLightMath.parseHexColor(colorCode), null);
+	}
+
+	/**
+	 * Binds a colored mobile HLib light to an item: dropped item entities
+	 * emit it, and a living entity holding it in either hand carries it
+	 * (dynamic-lights style, but on the full 16-bit channel with color). The
+	 * emission function receives the stack (e.g. durability-based
+	 * brightness); return 0 for no light.
+	 *
+	 * <pre>{@code
+	 * LightHLib.HLIGHT(ModItems.CRYSTAL_WAND,
+	 *         stack -> 400 + 4 * stack.getMaxDamage() - stack.getDamageValue(),
+	 *         0x66CCFF);
+	 * }</pre>
+	 */
+	public static void HLIGHT(Item item, ToIntFunction<ItemStack> emission, Integer color) {
+		HLIGHT(item, emission, color, null);
+	}
+
+	/** {@link #HLIGHT(Item, ToIntFunction, Integer)} with per-source config
+	 *  overrides (falloff, curves, tint strength, ...). */
+	public static void HLIGHT(Item item, ToIntFunction<ItemStack> emission, Integer color,
+			HLightRegistry.Overrides overrides) {
+		com.lighthlib.api.MobileLightRegistry.bindItem(item, emission, color, overrides);
+	}
+
+	/** {@link #HLIGHT(Item, ToIntFunction, Integer)} with a constant emission
+	 *  level. */
+	public static void HLIGHT(Item item, int level, Integer color) {
+		HLIGHT(item, stack -> level, color, null);
+	}
+
+	/** {@link #HLIGHT(Item, ToIntFunction, Integer)} with the color as a
+	 *  "#RRGGBB" string. */
+	public static void HLIGHT(Item item, ToIntFunction<ItemStack> emission, String colorCode) {
+		HLIGHT(item, emission, HLightMath.parseHexColor(colorCode), null);
+	}
+
+	/**
+	 * Attaches a registered {@link HLight} object to every entity of the
+	 * type - the HLight-object binding style of the mobile sources,
+	 * mirroring the block-side {@code setHLightEntity} properties chain.
+	 * The HLight must define an entity level
+	 * ({@code HLightDrop.HEntityLevel(...)}); its color and per-source
+	 * overrides come along automatically.
+	 *
+	 * <pre>{@code
+	 * HLight spiritLight = HLight.register(new HLight(
+	 *         ResourceKey.create(HLight.REGISTRY_KEY, id("spirit_light")),
+	 *         new HLightDrop().HEntityLevel(e -> 800).HLightColor("#FF6600")));
+	 * LightHLib.setHLightEntity(ModEntities.FIRE_SPIRIT, spiritLight);
+	 * }</pre>
+	 */
+	public static void setHLightEntity(EntityType<?> type, HLight light) {
+		com.lighthlib.api.MobileLightRegistry.bindEntity(type, light);
+	}
+
+	/**
+	 * Attaches a registered {@link HLight} object to an item - the
+	 * HLight-object binding style of the mobile sources, mirroring the
+	 * block-side {@code setHLightEntity} properties chain. The HLight must
+	 * define an item level ({@code HLightDrop.HItemLevel(...)}); its color
+	 * and per-source overrides come along automatically. One HLight may
+	 * serve a block, its item and an entity type at once.
+	 */
+	public static void setHLightEntity(Item item, HLight light) {
+		com.lighthlib.api.MobileLightRegistry.bindItem(item, light);
 	}
 
 	private static void requestRescanAll() {
@@ -482,6 +611,9 @@ public class LightHLib implements ModInitializer {
 				RESCAN_ALL_REQUESTED = false;
 				LightHLibImpl.requestRescanAll(level);
 			}
+			// mobile (entity/item) lights: resolve before the engine tick so
+			// their waves drain in the very same tick
+			LightHLibImpl.syncMobileSources(level, level.getAllEntities(), null);
 			LightHLibImpl.tickLevel(level);
 		});
 		ServerChunkEvents.CHUNK_LOAD.register((level, chunk, isNew) ->

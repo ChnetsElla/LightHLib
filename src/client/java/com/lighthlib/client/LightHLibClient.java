@@ -41,6 +41,11 @@ public class LightHLibClient implements ClientModInitializer {
 		ClientTickEvents.END_LEVEL_TICK.register(level -> {
 			LHCEngine engine = LightHLibImpl.engine(level);
 			engine.setUpdateListener(LightHLibClient::markSectionsDirty);
+			// mobile (entity/item) lights: resolve before the engine tick so
+			// their waves drain in the very same tick; the local player is
+			// passed explicitly in case the render list omits it
+			LightHLibImpl.syncMobileSources(level, level.entitiesForRendering(),
+					minecraft.player);
 			engine.tick();
 		});
 

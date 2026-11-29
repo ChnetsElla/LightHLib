@@ -157,4 +157,42 @@ public final class LightHLibImpl {
 			requester.run();
 		}
 	}
+
+	/**
+	 * One pass of the mobile (entity/item) light sync: resolves every
+	 * loaded entity's mobile bindings and applies them to this level's
+	 * engine, then prunes sources the pass did not see (despawned or
+	 * unloaded). Call once per tick on the engine's own thread (the server
+	 * level tick passes {@code ServerLevel#getAllEntities()}, the client
+	 * level tick passes {@code ClientLevel#entitiesForRendering()} plus the
+	 * local player).
+	 */
+	public static void syncMobileSources(Level level, Iterable<net.minecraft.world.entity.Entity> entities,
+			net.minecraft.world.entity.Entity extraPlayer) {
+		if (!com.lighthlib.api.MobileLightRegistry.hasAnyBindings()) {
+			return; // nothing bound: the whole pass is a static emptiness check
+		}
+		LHCEngine engine = engine(level);
+		java.util.List<Object> alive = new java.util.ArrayList<>(16);
+		for (net.minecraft.world.entity.Entity entity : entities) {
+			applyMobileSource(engine, entity, alive);
+		}
+		if (extraPlayer != null) {
+			applyMobileSource(engine, extraPlayer, alive);
+		}
+		engine.pruneMobileSources(alive);
+	}
+
+	private static void applyMobileSource(LHCEngine engine, net.minecraft.world.entity.Entity entity,
+			java.util.List<Object> alive) {
+		com.lighthlib.api.MobileLightRegistry.Resolved resolved =
+				com.lighthlib.api.MobileLightRegistry.resolve(entity);
+		if (resolved == null) {
+			return; // not a mobile light: pruned if a stale entry remains
+		}
+		java.util.UUID key = entity.getUUID();
+		alive.add(key);
+		engine.setMobileSource(key, entity.blockPosition(), resolved.emission(), resolved.colorRgb(),
+				resolved.overrides());
+	}
 }

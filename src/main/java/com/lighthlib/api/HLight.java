@@ -10,6 +10,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -61,24 +63,31 @@ public final class HLight {
 
 	private final ResourceKey<HLight> key;
 	private final ToIntFunction<BlockState> emission;
+	private final ToIntFunction<ItemStack> itemEmission;
+	private final ToIntFunction<Entity> entityEmission;
 	private final HLightRegistry.DynamicEmission dynamic;
 	private final int colorRgb;
 	private final HLightRegistry.Overrides overrides;
 
 	/**
 	 * @param key  the ID signature of this light
-	 * @param drop the configured builder (level or dynamic required)
+	 * @param drop the configured builder (a block level or dynamic source, or
+	 *             a mobile item/entity level - at least one is required)
 	 */
 	public HLight(ResourceKey<HLight> key, HLightDrop drop) {
 		this.key = Objects.requireNonNull(key, "key");
 		Objects.requireNonNull(drop, "drop");
 		this.emission = drop.level();
+		this.itemEmission = drop.itemLevel();
+		this.entityEmission = drop.entityLevel();
 		this.dynamic = drop.dynamic();
 		this.colorRgb = drop.color();
 		this.overrides = drop.overrides();
-		if (this.emission == null && this.dynamic == null) {
+		if (this.emission == null && this.dynamic == null
+				&& this.itemEmission == null && this.entityEmission == null) {
 			throw new IllegalArgumentException("HLight " + key.identifier()
-					+ " needs a level: call HLightDrop.HlightLevel(...) or HLightDrop.HlightDynamic(...)");
+					+ " needs a level: call HLightDrop.HlightLevel(...), HlightDynamic(...),"
+					+ " HItemLevel(...) or HEntityLevel(...)");
 		}
 	}
 
@@ -131,9 +140,29 @@ public final class HLight {
 				: Math.min(15, HLightMath.clampHLight(this.emission.applyAsInt(state)));
 	}
 
+	/** The full 16-bit mobile emission of an item stack (0 when this light
+	 *  defines no item level). */
+	public int itemEmissionAt(ItemStack stack) {
+		return this.itemEmission == null ? 0 : HLightMath.clampHLight(this.itemEmission.applyAsInt(stack));
+	}
+
+	/** The full 16-bit mobile emission of an entity instance (0 when this
+	 *  light defines no entity level). */
+	public int entityEmissionAt(Entity entity) {
+		return this.entityEmission == null ? 0 : HLightMath.clampHLight(this.entityEmission.applyAsInt(entity));
+	}
+
 	// package-private accessors for the registry binding
 	ToIntFunction<BlockState> stateFunction() {
 		return this.emission;
+	}
+
+	ToIntFunction<ItemStack> itemFunction() {
+		return this.itemEmission;
+	}
+
+	ToIntFunction<Entity> entityFunction() {
+		return this.entityEmission;
 	}
 
 	HLightRegistry.DynamicEmission dynamicFunction() {

@@ -2,6 +2,8 @@ package com.lighthlib.api;
 
 import java.util.function.ToIntFunction;
 
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -13,10 +15,14 @@ import net.minecraft.world.level.block.state.BlockState;
  *         .HlightLevel(state -> 200)      // the 16-bit level (state-based)
  *         .HLightColor(255, 64, 0)        // the color
  *         // .HlightDynamic(...)          // OR a block-entity driven level
+ *         // .HItemLevel(stack -> ...)    // AND/OR a mobile item level
+ *         // .HEntityLevel(entity -> ...) // AND/OR a mobile entity level
  * }</pre>
  */
 public final class HLightDrop {
 	private ToIntFunction<BlockState> level;
+	private ToIntFunction<ItemStack> itemLevel;
+	private ToIntFunction<Entity> entityLevel;
 	private HLightRegistry.DynamicEmission dynamic;
 	private int color = HLightComponent.NO_COLOR;
 	private Integer falloff;
@@ -47,6 +53,32 @@ public final class HLightDrop {
 	public HLightDrop HlightDynamic(HLightRegistry.DynamicEmission dynamic) {
 		this.dynamic = dynamic;
 		this.level = null;
+		return this;
+	}
+
+	/**
+	 * The 16-bit emission per item stack - the mobile-source channel of this
+	 * light: dropped item entities emit it, and a living entity holding the
+	 * item in either hand carries it. Values above 65535 are clamped.
+	 *
+	 * <p>Independent of the block-state level ({@link #HlightLevel}): one
+	 * HLight may define both, so the same light object can sit on a block,
+	 * an item and an entity at once.</p>
+	 */
+	public HLightDrop HItemLevel(ToIntFunction<ItemStack> itemLevel) {
+		this.itemLevel = itemLevel;
+		return this;
+	}
+
+	/**
+	 * The 16-bit emission per entity instance - the mobile-source channel of
+	 * this light for entity-type bindings (the function may read the entity,
+	 * e.g. charge-based brightness). Values above 65535 are clamped.
+	 *
+	 * <p>Independent of the block-state level ({@link #HlightLevel}).</p>
+	 */
+	public HLightDrop HEntityLevel(ToIntFunction<Entity> entityLevel) {
+		this.entityLevel = entityLevel;
 		return this;
 	}
 
@@ -161,6 +193,14 @@ public final class HLightDrop {
 
 	ToIntFunction<BlockState> level() {
 		return this.level;
+	}
+
+	ToIntFunction<ItemStack> itemLevel() {
+		return this.itemLevel;
+	}
+
+	ToIntFunction<Entity> entityLevel() {
+		return this.entityLevel;
 	}
 
 	HLightRegistry.DynamicEmission dynamic() {

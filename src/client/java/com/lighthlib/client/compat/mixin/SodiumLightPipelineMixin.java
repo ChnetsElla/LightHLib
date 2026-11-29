@@ -53,23 +53,39 @@ public abstract class SodiumLightPipelineMixin {
 			return;
 		}
 		// 1) sub-texel brightness boost (per-source attenuation curves reshape
-		//    the cell's byte; curve-less sources get the plain mapping)
+		//    the cell's byte; curve-less sources get the plain mapping).
+		//    Each corner's vanilla byte is packed away for the per-corner tint
+		//    gate below (packed to avoid a per-quad allocation).
 		int hByte = engine.blockByteAt(pos.asLong(), h);
 		int[] lm = out.lm;
-		for (int i = 0; i < lm.length; i++) {
+		int corners = Math.min(4, lm.length);
+		int packedVanilla = 0;
+		for (int i = 0; i < corners; i++) {
 			int vanillaByte = lm[i] & 0xFF;
+			packedVanilla |= vanillaByte << (i * 8);
 			if (hByte > vanillaByte) {
 				lm[i] = (lm[i] & ~0xFF) | hByte;
 			}
 		}
-		// 2) per-position vertex color multiply (100% of the source RGB,
-		//    optionally blended with the runner-up contributor's color)
-		if (quad instanceof MutableQuadViewImpl mutable) {
+		// 2) per-corner colored-light tint - the same share math as the
+		//    vanilla/Indigo path (tintStrength, ambientFloor, the color curve's
+		//    distance falloff and the vanilla-dominance gate), so the global
+		//    config entries affect every renderer equally. The colored-light
+		//    master switch gates the whole section.
+		if (com.lighthlib.engine.LHCEConfig.get().enableColoredLight
+				&& quad instanceof MutableQuadViewImpl mutable) {
 			int color = engine.renderColor(pos);
 			if (color != HLightMath.WHITE_RGB) {
-				int tint = 0xFF000000 | color;
-				for (int i = 0; i < 4; i++) {
-					mutable.setColor(i, ARGB.multiply(mutable.getColor(i), tint));
+				for (int i = 0; i < corners; i++) {
+					int b = lm[i] & 0xFF;
+					int v = (packedVanilla >>> (i * 8)) & 0xFF;
+					if (b > v) {
+						int tint = com.lighthlib.client.render.RenderTintContext
+								.ambientMergeTint(color, b, pos, engine);
+						if (tint != -1) {
+							mutable.setColor(i, ARGB.multiply(mutable.getColor(i), tint));
+						}
+					}
 				}
 			}
 		}

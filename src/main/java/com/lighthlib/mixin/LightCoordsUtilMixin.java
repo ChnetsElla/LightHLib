@@ -57,6 +57,32 @@ public abstract class LightCoordsUtilMixin {
 		}
 	}
 
+	@Inject(method = "getLightCoords(Lnet/minecraft/world/level/BlockAndLightGetter;"
+			+ "Lnet/minecraft/core/BlockPos;)I",
+			at = @At("RETURN"), cancellable = true)
+	private static void lighthlib$boostLightCoordsAt(BlockAndLightGetter level, BlockPos pos,
+													 CallbackInfoReturnable<Integer> cir) {
+		// The two-argument overload is the "light at this position" shortcut -
+		// used by the fluid renderer (its own getLightCoords takes the max of
+		// this cell and the cell above), whose block byte therefore never saw
+		// the HLib channel before this hook.
+		Level realLevel = level instanceof Level direct ? direct : LHCEngine.clientLevel();
+		if (realLevel == null) {
+			return;
+		}
+		LHCEngine engine = LHCEngine.forLevel(realLevel);
+		int h = engine.getHLight(pos);
+		if (h <= 0) {
+			return;
+		}
+		int packed = cir.getReturnValueI();
+		int vanillaByte = packed & 0xFF;
+		int hByte = engine.blockByteAt(pos.asLong(), h);
+		if (hByte > vanillaByte) {
+			cir.setReturnValue((packed & ~0xFF) | hByte);
+		}
+	}
+
 	/**
 	 * {@code LightCoordsUtil.max} re-packs the per-channel nibble maxima and so
 	 * drops the sub-texel low bits. Restore the brighter of the two block
