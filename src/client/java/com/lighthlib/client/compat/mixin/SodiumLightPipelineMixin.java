@@ -52,8 +52,9 @@ public abstract class SodiumLightPipelineMixin {
 		if (h <= 0) {
 			return;
 		}
-		// 1) sub-texel brightness boost
-		int hByte = HLightMath.smoothBlockByte(h);
+		// 1) sub-texel brightness boost (per-source attenuation curves reshape
+		//    the cell's byte; curve-less sources get the plain mapping)
+		int hByte = engine.blockByteAt(pos.asLong(), h);
 		int[] lm = out.lm;
 		for (int i = 0; i < lm.length; i++) {
 			int vanillaByte = lm[i] & 0xFF;

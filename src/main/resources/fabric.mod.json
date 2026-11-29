@@ -1,7 +1,7 @@
 {
 	"schemaVersion": 1,
 	"id": "lighthlib",
-	"version": "${version}",
+	"version": "${mod_version}",
 	"name": "LightHLib",
 	"description": "A 16-bit light channel library: breaks the vanilla 15-level light system and raises the block-light ceiling of every dimension to 65535 levels. Provides the HLIGHT/HlightLevel/HLightColor block-light component API for mod developers, an internal 16-bit light field engine (LHCE), a colored-light approximation layer, debug commands and a test block.",
 	"authors": [
@@ -34,7 +34,7 @@
 		{
 			"config": "lighthlib.compat.mixins.json",
 			"environment": "client"
-		}${mixinsExtra}
+		}, ${flavor_mixins}
 	],
 	"depends": {
 		"fabricloader": ">=0.20.1",
@@ -42,5 +42,5 @@
 		"java": ">=25",
 		"fabric-api": "*"
 	},
-	"breaks": {${breaksExtra}}
+	"breaks": ${flavor_breaks}
 }

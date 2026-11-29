@@ -9,6 +9,7 @@ import com.lighthlib.LightHLib;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -46,8 +47,15 @@ import net.minecraft.world.level.block.state.BlockState;
  */
 public final class HLight {
 	/** The key space every {@link HLight} is registered in. */
+	// NOTE: do NOT route this through LightHLib.id(...) - HLight's class init
+	// can be triggered by third-party mods before LightHLib's own <clinit> runs,
+	// and LightHLib's static initializer reads HLight.REGISTRY_KEY, so the
+	// cross-class reference creates a circular class-initialization cycle that
+	// explodes as an ExceptionInInitializerError on the second startup. The
+	// namespace string is inlined to break the cycle.
 	public static final ResourceKey<? extends Registry<HLight>> REGISTRY_KEY =
-			ResourceKey.createRegistryKey(LightHLib.id("hlight"));
+			ResourceKey.createRegistryKey(Identifier.fromNamespaceAndPath(
+					LightHLib.MOD_ID, "hlight"));
 
 	private static final Map<ResourceKey<HLight>, HLight> REGISTERED = new ConcurrentHashMap<>();
 

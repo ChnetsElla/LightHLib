@@ -1,6 +1,5 @@
 package com.lighthlib.mixin;
 
-import com.lighthlib.api.HLightMath;
 import com.lighthlib.engine.LHCEngine;
 import com.lighthlib.impl.LightHLibImpl;
 import net.minecraft.core.BlockPos;
@@ -18,8 +17,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * {@code LevelLightEngine.getLayerListener(BLOCK).getLightValue(pos)} - a path
  * that bypasses {@code getRawBrightness} entirely, so the raw-brightness boost
  * mixin alone never gated spawning. Wrapping the returned BLOCK listener lifts
- * its read-outs with the HLib 16-bit channel (max of vanilla nibble and
- * vanillaNibble(hLight)), exactly mirroring the raw-brightness boost.
+ * its read-outs with the HLib 16-bit channel (max of vanilla nibble and the
+ * effective spawn nibble - per-source attenuation curves reshape it), exactly
+ * mirroring the raw-brightness boost.
  */
 @Mixin(net.minecraft.world.level.lighting.LevelLightEngine.class)
 public abstract class LevelLightEngineListenerMixin {
@@ -57,7 +57,10 @@ public abstract class LevelLightEngineListenerMixin {
 			if (h <= 0) {
 				return vanilla;
 			}
-			int boosted = HLightMath.vanillaNibble(h);
+			// per-source attenuation curves reshape the spawn-visible nibble
+			// (carried from the dominating source's wave); curve-less sources
+			// keep the exact legacy vanilla-nibble mapping
+			int boosted = this.engine.spawnNibbleAt(pos.asLong(), h);
 			return boosted > vanilla ? boosted : vanilla;
 		}
 

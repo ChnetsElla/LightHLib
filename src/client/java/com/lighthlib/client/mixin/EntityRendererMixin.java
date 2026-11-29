@@ -1,6 +1,5 @@
 package com.lighthlib.client.mixin;
 
-import com.lighthlib.api.HLightMath;
 import com.lighthlib.engine.LHCEngine;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.core.BlockPos;
@@ -38,7 +37,8 @@ public abstract class EntityRendererMixin {
 		}
 		int packed = cir.getReturnValueI();
 		int vanillaByte = packed & 0xFF;
-		int hByte = HLightMath.smoothBlockByte(h);
+		// per-source attenuation curves reshape the entity's render byte too
+		int hByte = engine.blockByteAt(pos.asLong(), h);
 		if (hByte > vanillaByte) {
 			cir.setReturnValue((packed & ~0xFF) | hByte);
 		}

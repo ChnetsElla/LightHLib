@@ -1,6 +1,5 @@
 package com.lighthlib.mixin;
 
-import com.lighthlib.api.HLightMath;
 import com.lighthlib.engine.LHCEngine;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.LightCoordsUtil;
@@ -49,7 +48,10 @@ public abstract class LightCoordsUtilMixin {
 		}
 		int packed = cir.getReturnValueI();
 		int vanillaByte = packed & 0xFF;
-		int hByte = HLightMath.smoothBlockByte(h);
+		// per-source attenuation curves reshape this cell's byte (carried from
+		// the dominating source's flood wave); without a curve this is the
+		// plain smooth-byte mapping with the effective fringeCurve
+		int hByte = engine.blockByteAt(pos.asLong(), h);
 		if (hByte > vanillaByte) {
 			cir.setReturnValue((packed & ~0xFF) | hByte);
 		}

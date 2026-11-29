@@ -104,6 +104,22 @@ public final class HLightMath {
 	}
 
 	/**
+	 * The curve-driven render byte: the dominating source's center byte
+	 * (see {@code LHCEngine.CellCurve#centerByte}) scaled by the intensity
+	 * curve at the cell's distance ratio. The source center stays exactly as
+	 * bright as without a curve - the curve only reshapes the falloff between
+	 * center and reach. Result clamped to 0..255 (the main build's lightmap
+	 * simply saturates above 240 when sampling, same as the plain mapping).
+	 */
+	public static int curveBlockByte(int centerByte, MathCurveFunction curve, double distanceRatio) {
+		if (centerByte <= 0) {
+			return 0;
+		}
+		return Math.max(0, Math.min(255,
+				(int) Math.round(centerByte * curve.evaluate(distanceRatio))));
+	}
+
+	/**
 	 * The (fractional) lightmap texel position in [0, 15] for a 16-bit field
 	 * value; saturates at 15 for anything above the vanilla range.
 	 */

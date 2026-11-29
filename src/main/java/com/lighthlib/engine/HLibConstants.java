@@ -12,6 +12,12 @@ public final class HLibConstants {
 	 * falloff ratio matches vanilla. Light above level 15 follows the same
 	 * logic - just correspondingly stronger, rendered through the over-bright
 	 * extension of the display mapping.</p>
+	 * <p><b>Fully opaque blocks (dampening 15) never pay this cost</b>: the
+	 * propagation loop hard-gates them (light cannot enter, like vanilla),
+	 * because a 16-bit source would otherwise lose only 15 of e.g. 50000
+	 * levels per stone block - 0.03% - and flood straight through walls, the
+	 * ground surface and tinted glass. The decrease wave deliberately ignores
+	 * the gate so it can reach and clear stale field data on the far side.</p>
 	 */
 	public static int crossCost(int level, int lightDampening) {
 		int falloff = LHCEConfig.get().falloffPerBlock;

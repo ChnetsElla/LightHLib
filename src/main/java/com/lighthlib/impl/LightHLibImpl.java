@@ -61,6 +61,12 @@ public final class LightHLibImpl {
 		HLight bound = ((HLightBlockProperties) properties).lighthlib$getHLight();
 		if (bound != null) {
 			HLightRegistry.bindHLight(block, bound);
+			// staged per-source overrides (HFalloffPerBlock / HIntensityCurve /
+			// ...) apply on top of the HLight's own set as well
+			HLightRegistry.Pending staged = HLightRegistry.pending();
+			if (staged != null && staged.overrides() != null) {
+				HLightRegistry.bindOverrides(block, staged.overrides());
+			}
 			HLightRegistry.clearPending();
 			return;
 		}
@@ -73,19 +79,30 @@ public final class LightHLibImpl {
 
 		if (pending.wrapper() != null && propsEmission == pending.wrapper()) {
 			// Recommended usage: .lightLevel(LightHLib.HLIGHT(fn)) - state init has
-			// already bound the emission; consume the staged color too.
+			// already bound the emission; consume the staged color AND the
+			// staged per-source overrides (falloff, curves, tint, ...).
 			if (pending.color() != null) {
 				HLightRegistry.bindColor(block, pending.color());
+			}
+			if (pending.overrides() != null) {
+				HLightRegistry.bindOverrides(block, pending.overrides());
 			}
 			HLightRegistry.clearPending();
 		} else if (pending.fn() != null) {
 			// Emission staged but not installed through .lightLevel(...)
-			// (pure component staging): bind the full-range emission directly.
+			// (pure component staging): bind the full-range emission directly,
+			// plus any staged color and overrides.
 			HLightRegistry.bindEmission(block, pending.fn(), pending.color());
+			if (pending.overrides() != null) {
+				HLightRegistry.bindOverrides(block, pending.overrides());
+			}
 			HLightRegistry.clearPending();
 		} else if (pending.color() != null && HLightRegistry.isHLibBlock(block)) {
 			// Color-only staging onto an HLib block (bound during state init).
 			HLightRegistry.bindColor(block, pending.color());
+			if (pending.overrides() != null) {
+				HLightRegistry.bindOverrides(block, pending.overrides());
+			}
 			HLightRegistry.clearPending();
 		} else if (pending.overrides() != null && HLightRegistry.isHLibBlock(block)) {
 			// Override-only staging onto an HLib block (bound during state init).

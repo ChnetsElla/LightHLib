@@ -264,6 +264,35 @@ public class LightHLib implements ModInitializer {
 		HLightRegistry.stageOverride("nearestSourceRadius", nearestSourceRadius);
 	}
 
+	/**
+	 * Per-source brightness attenuation curve, staged the same way as the
+	 * other per-source overrides: call it inside the block's
+	 * {@code BlockBehaviour.Properties.of()} registration, before the block
+	 * constructor. Accepts a {@link com.lighthlib.api.LightCurve} preset, a
+	 * control-point spline or any {@link com.lighthlib.api.MathCurveFunction}
+	 * (hand-written lambdas are cached into lookup tables automatically).
+	 *
+	 * <pre>{@code
+	 * BlockBehaviour.Properties props = BlockBehaviour.Properties.of().setId(id);
+	 * LightHLib.HlightLevel(state -> 50000);
+	 * LightHLib.HIntensityCurve(LightCurve.SMOOTH_STEP);  // soft neon falloff
+	 * new Block(props);
+	 * }</pre>
+	 */
+	public static void HIntensityCurve(com.lighthlib.api.MathCurveFunction curve) {
+		HLightRegistry.stageCurveOverride("intensityCurve",
+				curve == null ? null : com.lighthlib.api.MathCurveFunction.cached(curve));
+	}
+
+	/**
+	 * Per-source color-fade curve (see {@link #HIntensityCurve}): scales the
+	 * tint saturation along this light's field.
+	 */
+	public static void HColorCurve(com.lighthlib.api.MathCurveFunction curve) {
+		HLightRegistry.stageCurveOverride("colorCurve",
+				curve == null ? null : com.lighthlib.api.MathCurveFunction.cached(curve));
+	}
+
 	/** Binds per-source config overrides to an arbitrary block at runtime. */
 	public static void HLightOverrides(Block block, HLightRegistry.Overrides overrides) {
 		HLightRegistry.bindOverrides(block, overrides);

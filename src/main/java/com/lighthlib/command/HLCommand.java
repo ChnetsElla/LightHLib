@@ -2,11 +2,15 @@ package com.lighthlib.command;
 
 import com.lighthlib.LightHLib;
 import com.lighthlib.api.HLightMath;
+import com.lighthlib.api.HLightRegistry;
+import com.lighthlib.api.LightCurve;
+import com.lighthlib.api.MathCurveFunction;
 import com.lighthlib.block.HLTestBlockEntity;
 import com.lighthlib.engine.LHCEngine;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -34,12 +38,25 @@ import net.minecraft.world.phys.Vec3;
  *                                                    level (default 50) and optional light color;
  *                                                    the block is found by looking at it or by
  *                                                    standing within 64 blocks of one
+ * /hl Curve setLightCurveIntensity <preset>       - sets the looked-at test block's intensity
+ *                                                    attenuation preset (case-insensitive)
+ * /hl Curve setLightCurveColor <preset>           - sets the looked-at test block's color
+ *                                                    attenuation preset
+ * /hl Curve setLightCurve <preset>                - sets both intensity and color to <preset>
+ *                                                    preset: VANILLA/LINEAR/SMOOTH_STEP/
+ *                                                    LASER_EXPONENTIAL/EXPONENTIAL/MAGIC_EASE/
+ *                                                    EASE_IN_OUT/CONSTANT/INVERSE_SQUARE/
+ *                                                    GAUSSIAN/STEPPED, none/off = clear
  * /hl query                                        - shows the 16-bit light at the player
+ * /hl spawncheck                                   - spawn-gate readout at the player position
  * /hl info                                         - engine statistics
  * /hl reload                                       - re-reads config/lighthlib.json at runtime
  * </pre>
  */
 public final class HLCommand {
+	/** Sentinel returned by {@link #resolveCurve} on an unknown name. */
+	private static final MathCurveFunction CURVE_UNKNOWN = t -> -1.0;
+
 	private HLCommand() {
 	}
 
@@ -61,8 +78,10 @@ public final class HLCommand {
 														StringArgumentType.getString(ctx, "color")))))))
 				.then(Commands.literal("query")
 						.executes(ctx -> query(ctx.getSource())))
+				.then(curveBranch(Commands.literal("Curve")))
+				.then(curveBranch(Commands.literal("curve")))
 				.then(Commands.literal("spawncheck")
-						.executes(ctx -> spawncheck(ctx.getSource())))
+						.executes(ctx -> spawnCheck(ctx.getSource())))
 				.then(Commands.literal("info")
 						.executes(ctx -> info(ctx.getSource())))
 				.then(Commands.literal("reload")
@@ -180,32 +199,123 @@ public final class HLCommand {
 		return best;
 	}
 
-	/** Runtime-evidence check of the monster-spawn light gating: reports the
-	 *  vanilla BLOCK-layer read, the HLib 16-bit value, the boosted read the
-	 *  spawn check actually sees, and whether {@code Monster.isDarkEnoughToSpawn}
-	 *  would reject at the caller's position (block-light limit 8). */
-	private static int spawncheck(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+	/** Builds the {@code /hl Curve} (or lowercase alias) sub-command tree. */
+	private static LiteralArgumentBuilder<CommandSourceStack> curveBranch(
+			LiteralArgumentBuilder<CommandSourceStack> branch) {
+		return branch
+				.then(Commands.literal("setLightCurveIntensity")
+						.then(Commands.argument("preset", StringArgumentType.string())
+								.executes(ctx -> setLightCurve(ctx.getSource(),
+										StringArgumentType.getString(ctx, "preset"), true, false))))
+				.then(Commands.literal("setLightCurveColor")
+						.then(Commands.argument("preset", StringArgumentType.string())
+								.executes(ctx -> setLightCurve(ctx.getSource(),
+										StringArgumentType.getString(ctx, "preset"), false, true))))
+				.then(Commands.literal("setLightCurve")
+						.then(Commands.argument("preset", StringArgumentType.string())
+								.executes(ctx -> setLightCurve(ctx.getSource(),
+										StringArgumentType.getString(ctx, "preset"), true, true))));
+	}
+
+	/** Resolves a preset name (case-insensitive, 12 names incl. aliases).
+	 *  {@code none}/{@code off} resolves to null (clear); the sentinel
+	 *  {@link #CURVE_UNKNOWN} means "not a known preset". */
+	private static MathCurveFunction resolveCurve(String name) {
+		String key = name.trim().toLowerCase(java.util.Locale.ROOT);
+		return switch (key) {
+			case "none", "off" -> null;
+			case "vanilla", "linear" -> LightCurve.VANILLA;
+			case "smooth_step" -> LightCurve.SMOOTH_STEP;
+			case "laser_exponential", "exponential" -> LightCurve.LASER_EXPONENTIAL;
+			case "magic_ease", "ease_in_out" -> LightCurve.MAGIC_EASE;
+			case "constant" -> LightCurve.CONSTANT;
+			case "inverse_square" -> LightCurve.INVERSE_SQUARE;
+			case "gaussian" -> LightCurve.GAUSSIAN;
+			case "stepped" -> LightCurve.STEPPED;
+			default -> CURVE_UNKNOWN;
+		};
+	}
+
+	/** Applies an intensity and/or color curve preset to the looked-at test
+	 *  block's registered light source, then collapses and re-floods it. */
+	private static int setLightCurve(CommandSourceStack source, String presetName,
+			boolean setIntensity, boolean setColor)
+			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+		MathCurveFunction curve = resolveCurve(presetName);
+		if (curve == CURVE_UNKNOWN) {
+			source.sendFailure(Component.literal("Unknown curve preset '" + presetName
+					+ "': use VANILLA/LINEAR/SMOOTH_STEP/LASER_EXPONENTIAL/EXPONENTIAL/"
+					+ "MAGIC_EASE/EASE_IN_OUT/CONSTANT/INVERSE_SQUARE/GAUSSIAN/STEPPED, "
+					+ "or none/off to clear"));
+			return 0;
+		}
 		ServerPlayer player = source.getPlayerOrException();
-		ServerLevel level = player.level();
+		ServerLevel level_ = player.level();
+		BlockPos pos = findLookedAtTestBlock(player, level_);
+		if (pos == null) {
+			source.sendFailure(Component.literal(
+					"No LightHLib test block found: look at one, or stand within 64 blocks of one"));
+			return 0;
+		}
+		// replace the curve fields outright (NOT merge: merge keeps a null
+		// "fall back" field, so "none" could never clear a bound curve), but
+		// keep the other fields (falloff, tint, ...) from the current set
+		net.minecraft.world.level.block.Block block = level_.getBlockState(pos).getBlock();
+		HLightRegistry.Overrides current = HLightRegistry.hLightOverrides(block);
+		HLightRegistry.Overrides next = new HLightRegistry.Overrides(
+				current != null ? current.falloff() : null,
+				current != null ? current.fringeCurve() : null,
+				current != null ? current.tintStrength() : null,
+				current != null ? current.ambientFloor() : null,
+				current != null ? current.nearestSourceRadius() : null,
+				setIntensity ? curve : null,
+				setColor ? curve : null);
+		HLightRegistry.setOverrides(block, next);
+
+		// the re-flood has to reach BOTH engines: the server one directly,
+		// and the client one (rendering reads the client engine's field).
+		// sendBlockUpdated alone does NOT reach the client engine when the
+		// block state is unchanged (LevelChunk.setBlockState returns null and
+		// the mixin hook is skipped), so we schedule a thread-safe reflood on
+		// the client engine explicitly; its tick thread collapses and
+		// re-floods with the newly bound registry curves.
+		LightHLib.forceReflood(level_, pos);
+		Level clientLevel = com.lighthlib.engine.LHCEngine.clientLevel();
+		if (clientLevel != null) {
+			com.lighthlib.engine.LHCEngine.forLevel(clientLevel).requestReflood(pos);
+		}
+		BlockState state = level_.getBlockState(pos);
+		level_.sendBlockUpdated(pos, state, state, 3);
+
+		String scope = setIntensity && setColor ? "intensity+color"
+				: setIntensity ? "intensity" : "color";
+		String presetText = curve == null ? "cleared (vanilla default)"
+				: curve.toString() + " (" + presetName.trim() + ")";
+		source.sendSuccess(() -> Component.literal("Test block at " + pos.toShortString()
+				+ ": " + scope + " curve -> " + presetText), true);
+		return 1;
+	}
+
+	/** Spawn-gate readout at the player position: the vanilla BLOCK light vs
+	 *  the HLib 16-bit value and the boosted (curve-aware) nibble vanilla's
+	 *  monster-spawn check would actually see. */
+	private static int spawnCheck(CommandSourceStack source)
+			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+		ServerPlayer player = source.getPlayerOrException();
+		Level level = player.level();
 		BlockPos pos = player.blockPosition();
 		LHCEngine engine = LightHLib.LHCE(level);
 		int h = engine.getHLight(pos);
 		int vanillaBlock = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, pos);
-		// what the spawn check sees after the listener-wrap mixin (mirror of
-		// LevelLightEngineListenerMixin.HLibBoostedListener.getLightValue)
-		int boostedBlock = Math.max(vanillaBlock, HLightMath.vanillaNibble(h));
-		int limit = level.dimensionType().monsterSpawnBlockLightLimit();
-		boolean dark = vanillaBlock <= limit && boostedBlock <= limit;
+		int boostedBlock = Math.max(vanillaBlock, engine.spawnNibbleAt(pos.asLong(), h));
+		boolean tooBrightToSpawn = boostedBlock > 0;
 		source.sendSuccess(() -> Component.literal(String.format(
-				"Spawn check at %s: vanilla BLOCK=%d, HLib hLight=%d (nibble %d), "
-						+ "effective BLOCK read=%d, monsterSpawnBlockLightLimit=%d -> %s"
-						+ " | engine pending nodes: %d",
-				pos.toShortString(), vanillaBlock, h, HLightMath.vanillaNibble(h),
-				boostedBlock, limit,
-				dark ? "MONSTERS CAN SPAWN (dark enough)"
-						: "MONSTERS BLOCKED (light raised by HLib)",
-				engine.pendingCount())), false);
-		return dark ? 0 : 1;
+				"Spawn gate at %s: vanilla BLOCK light %d/15, HLib light %d/%d, "
+						+ "spawn-gate reads %d/15 -> monsters %s",
+				pos.toShortString(), vanillaBlock, h, HLightMath.MAX_HLIGHT,
+				boostedBlock, tooBrightToSpawn ? "CANNOT spawn (too bright)"
+						: "can spawn (dark enough)")), false);
+		return tooBrightToSpawn ? 1 : 0;
 	}
 
 	private static int query(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
@@ -231,6 +341,20 @@ public final class HLCommand {
 					clientEngine.getHLight(pos),
 					HLightMath.formatHexColor(clientEngine.getColor(pos)),
 					HLightMath.formatHexColor(clientEngine.effectiveColor(pos))));
+			// curve diagnostics: what the client render hook would actually
+			// sample at this position (cellCurves payload + resulting byte)
+			LHCEngine.CellCurve cc = clientEngine.cellCurve(pos.asLong());
+			int ch = clientEngine.getHLight(pos);
+			if (cc != null) {
+				text.append(String.format(
+						" | client curve: intensity=%s, colorCurve=%s, centerByte=%d, distRatio=%.3f, byte=%d",
+						cc.intensityCurve() != null ? cc.intensityCurve() : "none",
+						cc.colorCurve() != null ? "yes" : "none",
+						cc.centerByte(), cc.distanceRatio(), clientEngine.blockByteAt(pos.asLong(), ch)));
+			} else {
+				text.append(String.format(" | client curve: none, byte=%d (default fringe mapping)",
+						clientEngine.blockByteAt(pos.asLong(), ch)));
+			}
 		}
 		source.sendSuccess(() -> Component.literal(text.toString()), false);
 		return h > 0 ? 1 : 0;

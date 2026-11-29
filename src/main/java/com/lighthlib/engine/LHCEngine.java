@@ -74,15 +74,28 @@ public final class LHCEngine {
 	/** Direction order matches vanilla's PROPAGATION_DIRECTIONS. */
 	private static final Direction[] DIRECTIONS = Direction.values();
 
-	// Queue entry packing: bit 0 = from-emission flag, bit 1 = has-falloff-override
-	// flag, bits 3..8 = direction propagation mask (1 << ordinal), bits 10.. =
-	// fromLevel (up to 65535).
-	private static final long FLAG_FROM_EMISSION = 1L;
-	private static final long FLAG_HAS_FALLOFF = 2L;
+	// Queue entry packing: bits 0..2 = per-source falloff override (0 = none,
+	// else 1..7), bits 3..8 = direction propagation mask (1 << ordinal), bit 9 =
+	// from-emission flag, bits 10..25 = fromLevel (up to 65535), bits 26..41 =
+	// the wave's source level (for the distance-ratio of attenuation curves),
+	// bits 42..49 = the source's center light byte, bit 50 = has-curve flag,
+	// bits 51..57 / 58..63 = interned intensity / color curve indices
+	// (7+6 bits, sentinels 0x7F / 0x3F - the old 8-bit color index at shift 59
+	// overran the 64-bit long and silently truncated above 31).
+	private static final long FLAG_FROM_EMISSION = 1L << 9;
+	private static final long FALLOFF_MASK = 0x7L;
 	private static final int DIR_SHIFT = 3;
 	private static final int LEVEL_SHIFT = 10;
 	private static final long ALL_DIRS_MASK;
 	private static final long LEVEL_MASK = ~((1L << LEVEL_SHIFT) - 1);
+	private static final int RAW_SHIFT = 26;
+	private static final int CENTER_SHIFT = 42;
+	private static final long FLAG_HAS_CURVE = 1L << 50;
+	private static final int INTENSITY_IDX_SHIFT = 51;
+	private static final int COLOR_IDX_SHIFT = 58;
+	/** All queue-entry bits above the fromLevel: the curve aux data a wave
+	 *  carries from its source entry to every cell it writes. */
+	private static final long AUX_MASK = ~((1L << RAW_SHIFT) - 1);
 
 	/** Sections touched since the last settle: re-affirmed once at
 	 *  quiescence, healing dirty marks dropped while a section was still
@@ -96,6 +109,9 @@ public final class LHCEngine {
 	 *  episode to finish even when work never fully drains (e.g. a source that
 	 *  re-queues itself every tick), so episode sections are re-affirmed. */
 	private int settleTicks;
+	/** Last settled field stats already logged: suppress repeat settle spam. */
+	private int lastLoggedCells = -1;
+	private int lastLoggedSources = -1;
 
 	static {
 		long mask = 0;
@@ -111,33 +127,57 @@ public final class LHCEngine {
 
 	private static long increaseFromEmission(int level, int falloff) {
 		long e = increaseFromEmission(level);
-		// zero is not a valid override (sanitized to >= 1): bit 1 doubles as
-		// the presence flag
-		return falloff > 0 ? (e & ~FLAG_HAS_FALLOFF) | FLAG_HAS_FALLOFF | (falloff & 0x3) : e;
+		// zero is not a valid override (sanitized to >= 1): the packed falloff
+		// field itself (bits 0..2) doubles as the presence flag
+		return falloff > 0 ? (e & ~FALLOFF_MASK) | Math.min(falloff, 7) : e & ~FALLOFF_MASK;
+	}
+
+	/** Source emission entry with the full per-source curve aux block:
+	 *  raw level, center byte and interned intensity/color curve indices.
+	 *  {@code intensity}/{@code color} may be null (no curve override). */
+	private long sourceEmissionEntry(int emission, int falloff, double fringeCurve,
+			com.lighthlib.api.MathCurveFunction intensity, com.lighthlib.api.MathCurveFunction color) {
+		long e = increaseFromEmission(emission, falloff);
+		int centerByte = Math.max(0, Math.min(255,
+				com.lighthlib.api.HLightMath.smoothBlockByte(emission, fringeCurve)));
+		if (intensity == null && color == null) {
+			return e;
+		}
+		int iIdx = intensity != null ? this.internIntensity(intensity) : 0x7F;
+		int cIdx = color != null ? this.internColor(color) : 0x3F;
+		return e | FLAG_HAS_CURVE
+				| ((long) emission << RAW_SHIFT)
+				| ((long) centerByte << CENTER_SHIFT)
+				| ((long) iIdx << INTENSITY_IDX_SHIFT)
+				| ((long) cIdx << COLOR_IDX_SHIFT);
 	}
 
 	private static long withFalloff(long entry, int falloff) {
 		return falloff > 0
-				? (entry & ~FLAG_HAS_FALLOFF) | FLAG_HAS_FALLOFF | (falloff & 0x3)
-				: entry & ~FLAG_HAS_FALLOFF & ~0x3;
+				? (entry & ~FALLOFF_MASK) | Math.min(falloff, 7)
+				: entry & ~FALLOFF_MASK;
 	}
 
 	private static int entryFalloff(long entry) {
-		return (entry & FLAG_HAS_FALLOFF) != 0 ? (int) (entry & 0x3) : 0;
+		return (int) (entry & FALLOFF_MASK);
 	}
 
 	private static boolean hasFalloff(long entry) {
-		return (entry & FLAG_HAS_FALLOFF) != 0;
+		return (entry & FALLOFF_MASK) != 0;
 	}
 
-	private static long increaseSkipOne(int level, Direction skip, boolean falloffFlag, int falloff) {
-		long e = ((long) level << LEVEL_SHIFT) | (ALL_DIRS_MASK & ~(1L << (DIR_SHIFT + skip.ordinal())));
-		return falloffFlag ? e | FLAG_HAS_FALLOFF | (falloff & 0x3) : e;
+	private static long increaseSkipOne(int level, Direction skip, boolean falloffFlag, int falloff,
+			long auxSource) {
+		long e = ((long) level << LEVEL_SHIFT) | (ALL_DIRS_MASK & ~(1L << (DIR_SHIFT + skip.ordinal())))
+				| (auxSource & AUX_MASK);
+		return falloffFlag ? (e & ~FALLOFF_MASK) | Math.min(falloff, 7) : e & ~FALLOFF_MASK;
 	}
 
-	private static long increaseOnlyOne(int level, Direction only, boolean falloffFlag, int falloff) {
-		long e = ((long) level << LEVEL_SHIFT) | (1L << (DIR_SHIFT + only.ordinal()));
-		return falloffFlag ? e | FLAG_HAS_FALLOFF | (falloff & 0x3) : e;
+	private static long increaseOnlyOne(int level, Direction only, boolean falloffFlag, int falloff,
+			long auxSource) {
+		long e = ((long) level << LEVEL_SHIFT) | (1L << (DIR_SHIFT + only.ordinal()))
+				| (auxSource & AUX_MASK);
+		return falloffFlag ? (e & ~FALLOFF_MASK) | Math.min(falloff, 7) : e & ~FALLOFF_MASK;
 	}
 
 	private static long decreaseAll(int fromLevel) {
@@ -149,11 +189,28 @@ public final class LHCEngine {
 	}
 
 	private static int entryLevel(long entry) {
-		return (int) (entry >>> LEVEL_SHIFT);
+		// Mask to the 16 fromLevel bits (LEVEL_SHIFT..RAW_SHIFT-1): entries that
+		// carry the curve aux block store the raw level, center byte and curve
+		// indices in bits 26+ - without the mask they leak into the propagated
+		// level (a 50-level source flooding at 3.2 million levels -> OOM and a
+		// distance ratio that pins every curve at its center value).
+		return (int) ((entry >>> LEVEL_SHIFT) & 0xFFFF);
 	}
 
 	private static boolean fromEmission(long entry) {
 		return (entry & FLAG_FROM_EMISSION) != 0;
+	}
+
+	private static boolean hasCurve(long entry) {
+		return (entry & FLAG_HAS_CURVE) != 0;
+	}
+
+	private static int entryRaw(long entry) {
+		return (int) ((entry >>> RAW_SHIFT) & 0xFFFF);
+	}
+
+	private static int entryCenter(long entry) {
+		return (int) ((entry >>> CENTER_SHIFT) & 0xFF);
 	}
 
 	private static boolean propagatesIn(long entry, Direction d) {
@@ -184,6 +241,52 @@ public final class LHCEngine {
 			new java.util.concurrent.atomic.AtomicInteger();
 	/** Provenance color per lit cell; default full white. Same threading as above. */
 	private final Long2IntMap colors = Long2IntMaps.synchronize(new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(1024));
+
+	/**
+	 * Attenuation-curve payload per lit cell, carried from the dominating
+	 * source's wave: the interned intensity/color curves, the source's center
+	 * light byte and the cell's normalized distance ratio. Only cells lit by
+	 * a source WITH a curve override carry an entry - every other cell is a
+	 * plain map miss, so curve-less sources pay nothing. Read from render
+	 * hooks on worker threads (synchronized wrapper, immutable record).
+	 */
+	private final it.unimi.dsi.fastutil.longs.Long2ObjectMap<CellCurve> cellCurves =
+			it.unimi.dsi.fastutil.longs.Long2ObjectMaps.synchronize(
+					new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(256));
+	/** Interned per-source attenuation curves; queue entries reference them by index. */
+	private final java.util.List<com.lighthlib.api.MathCurveFunction> intensityCurveTable =
+			new java.util.concurrent.CopyOnWriteArrayList<>();
+	private final java.util.List<com.lighthlib.api.MathCurveFunction> colorCurveTable =
+			new java.util.concurrent.CopyOnWriteArrayList<>();
+
+	/** Immutable per-cell curve payload (see {@link #cellCurves}). */
+	public record CellCurve(com.lighthlib.api.MathCurveFunction intensityCurve,
+			com.lighthlib.api.MathCurveFunction colorCurve, int centerByte, double distanceRatio) {
+	}
+
+	/** Interns a curve in {@link #intensityCurveTable} (small: per distinct
+	 *  override object, written on the level thread only). Indexes above 126
+	 *  clamp to 126 - the 7-bit entry slot holds at most 127 distinct curves
+	 *  (0x7F is the "none" sentinel), far beyond any realistic setup. */
+	private int internIntensity(com.lighthlib.api.MathCurveFunction curve) {
+		int idx = this.intensityCurveTable.indexOf(curve);
+		if (idx < 0) {
+			this.intensityCurveTable.add(curve);
+			idx = this.intensityCurveTable.size() - 1;
+		}
+		return Math.min(idx, 0x7E);
+	}
+
+	/** Interns a curve in {@link #colorCurveTable} (see {@link #internIntensity};
+	 *  6-bit slot, clamp 0x3E, "none" sentinel 0x3F). */
+	private int internColor(com.lighthlib.api.MathCurveFunction curve) {
+		int idx = this.colorCurveTable.indexOf(curve);
+		if (idx < 0) {
+			this.colorCurveTable.add(curve);
+			idx = this.colorCurveTable.size() - 1;
+		}
+		return Math.min(idx, 0x3E);
+	}
 
 	/** Per-position source color overrides (e.g. the test block's /hl command),
 	 *  keyed by packed pos; -1 = none. Same threading as the level itself. */
@@ -217,7 +320,7 @@ public final class LHCEngine {
 	private final LongArrayFIFOQueue decPos = new LongArrayFIFOQueue();
 	private final LongArrayFIFOQueue decEntry = new LongArrayFIFOQueue();
 
-	private final LongOpenHashSet dirtySections = new LongOpenHashSet();
+	private LongOpenHashSet dirtySections = new LongOpenHashSet();
 	private final BlockPos.MutableBlockPos scratch = new BlockPos.MutableBlockPos();
 	private final BlockPos.MutableBlockPos scratchB = new BlockPos.MutableBlockPos();
 
@@ -375,6 +478,53 @@ public final class LHCEngine {
 		return LHCEConfig.get().ambientFloor;
 	}
 
+	/**
+	 * The attenuation-curve payload of a lit cell (carried from the dominating
+	 * source's flood wave), or null when the cell is engine-default - which is
+	 * the case for every cell lit by a source without curve overrides, so the
+	 * fast path is a single synchronized map miss.
+	 */
+	@org.jetbrains.annotations.Nullable
+	public CellCurve cellCurve(long packedPos) {
+		return this.cellCurves.get(packedPos);
+	}
+
+	/**
+	 * The render byte of a lit cell: the intensity curve applied to the
+	 * dominating source's center byte at the cell's distance ratio when the
+	 * source carries one, else the plain smooth-byte mapping with the
+	 * effective fringeCurve (engine-default behavior, unchanged).
+	 */
+	public int blockByteAt(long packedPos, int hLight) {
+		CellCurve curve = this.cellCurves.get(packedPos);
+		if (curve != null && curve.intensityCurve() != null) {
+			return HLightMath.curveBlockByte(curve.centerByte(), curve.intensityCurve(),
+					curve.distanceRatio());
+		}
+		double fringeCurve = LHCEConfig.get().fringeCurve;
+		if (HLightRegistry.hasAnyBindings()) {
+			HLightRegistry.Overrides o = this.sourceOverrideCells.get(packedPos);
+			if (o != null && o.fringeCurve() != null) {
+				fringeCurve = o.fringeCurve();
+			}
+		}
+		return HLightMath.smoothBlockByte(hLight, fringeCurve);
+	}
+
+	/**
+	 * The gameplay-visible nibble (0..15) of a lit cell for the monster-spawn
+	 * gate: the intensity curve's byte shifted down when the source carries
+	 * one, else the exact legacy vanilla-nibble mapping (unchanged).
+	 */
+	public int spawnNibbleAt(long packedPos, int hLight) {
+		CellCurve curve = this.cellCurves.get(packedPos);
+		if (curve != null && curve.intensityCurve() != null) {
+			return HLightMath.curveBlockByte(curve.centerByte(), curve.intensityCurve(),
+					curve.distanceRatio()) >> 4;
+		}
+		return HLightMath.vanillaNibble(hLight);
+	}
+
 	/** Sets a per-position source color override (packed 0xRRGGBB), used by the
 	 *  provenance repaint in place of the registered block color. */
 	public void setSourceColor(BlockPos pos, int rgb) {
@@ -479,33 +629,9 @@ public final class LHCEngine {
 		return HLightRegistry.hasAnyBindings() && !this.levels.isEmpty();
 	}
 
-	/**
-	 * Whether ANY engine's field is non-empty across all loaded levels -
-	 * true only while an actual HLib source is placed somewhere. Unlike
-	 * {@link HLightRegistry#hasAnyBindings()} (true as soon as any block is
-	 * bound, e.g. the built-in test block at mod init), this is the correct
-	 * "is anyone using HLib light right now" gate for global render hooks
-	 * (sub-texel restore in QuadInstanceMixin / LightCoordsUtil.max): an
-	 * empty world of levels renders byte-identically to vanilla.
-	 */
-	public static boolean hasActiveField() {
-		if (!HLightRegistry.hasAnyBindings()) {
-			return false;
-		}
-		return ACTIVE_FIELD_COUNT.get() > 0;
-	}
-
 	/** Number of lit cells (engine stat / debug). */
 	public int fieldSize() {
 		return this.levels.size();
-	}
-
-	/** Number of nodes still queued for processing (scans + block checks +
-	 *  decrease/increase waves) - non-zero right after a source change means
-	 *  the per-tick budget is still draining the field, not a leak. */
-	public int pendingCount() {
-		return this.pendingScans.size() + this.nodesToCheck.size()
-				+ this.decPos.size() + this.incPos.size();
 	}
 
 	/** Number of registered sources in this level (debug). */
@@ -558,6 +684,24 @@ public final class LHCEngine {
 		this.nodesToCheck.add(packed);
 	}
 
+	/** Cross-thread-safe variant of {@link #forceReflood}: the collapse is
+	 *  scheduled and the position re-checked on the engine's own thread.
+	 *  Safe to call from the server command thread against a client-level
+	 *  engine (the internal queues are not synchronized, so callers on other
+	 *  threads must go through this method). */
+	public void requestReflood(BlockPos pos) {
+		if (!HLightRegistry.hasAnyBindings() || !this.level.isLoaded(pos)) {
+			return;
+		}
+		this.crossThreadChecks.add(pos.asLong());
+	}
+
+	/** Engine-thread consumption of {@link #requestReflood} positions. Really
+	 *  concurrent: the server command thread produces, the engine's tick
+	 *  thread consumes. */
+	private final java.util.concurrent.ConcurrentLinkedQueue<Long> crossThreadChecks =
+			new java.util.concurrent.ConcurrentLinkedQueue<>();
+
 	/** A chunk (re)loaded: scan it for sources and arm the settle pass. */
 	public void onChunkLoad(ChunkPos chunkPos) {
 		if (!HLightRegistry.hasAnyBindings()) {
@@ -599,18 +743,8 @@ public final class LHCEngine {
 			long pos = it.nextLong();
 			this.levels.remove(pos);
 			this.colors.remove(pos);
+			this.cellCurves.remove(pos);
 			this.sourceOverrideCells.remove(pos);
-		}
-		this.updateFieldActive();
-	}
-
-	/** Reflects an empty/non-empty {@link #levels} transition into
-	 *  {@link #ACTIVE_FIELD_COUNT} (O(1); called on the cell-count paths). */
-	private void updateFieldActive() {
-		boolean active = !this.levels.isEmpty();
-		if (active != this.lighthlib$fieldActive) {
-			this.lighthlib$fieldActive = active;
-			ACTIVE_FIELD_COUNT.addAndGet(active ? 1 : -1);
 		}
 	}
 
@@ -642,6 +776,13 @@ public final class LHCEngine {
 		}
 
 		// 2. queued block checks
+		Long extPos;
+		while ((extPos = this.crossThreadChecks.poll()) != null) {
+			// route through forceReflood so the old field (and its stale
+			// CellCurve entries) collapses first, then re-floods with the
+			// freshly bound registry curves
+			forceReflood(BlockPos.of(extPos));
+		}
 		while (!this.nodesToCheck.isEmpty() && budget > 0) {
 			LongIterator it = this.nodesToCheck.iterator();
 			long pos = it.nextLong();
@@ -664,11 +805,33 @@ public final class LHCEngine {
 			budget--;
 		}
 
-		// 5. flush dirty sections to the listener (client re-mesh)
+		// 5. flush dirty sections to the listener (client re-mesh) - throttled:
+		//    each section dirtying re-meshes itself plus its 26 neighbors, so
+		//    flushing hundreds per tick during a world-entry flood stalled the
+		//    render thread. Cap the per-tick flush and carry the rest over.
 		if (this.listener != null && !this.dirtySections.isEmpty()) {
-			LongOpenHashSet flush = new LongOpenHashSet(this.dirtySections);
-			this.dirtySections.clear();
-			this.listener.sectionsChanged(flush);
+			final int REMESH_CAP = 48;
+			if (this.dirtySections.size() <= REMESH_CAP) {
+				LongOpenHashSet flush = this.dirtySections;
+				this.dirtySections = new LongOpenHashSet();
+				this.listener.sectionsChanged(flush);
+			} else {
+				LongOpenHashSet flush = new LongOpenHashSet(REMESH_CAP);
+				LongOpenHashSet carry = new LongOpenHashSet(this.dirtySections.size());
+				LongIterator flushIt = this.dirtySections.iterator();
+				int flushed = 0;
+				while (flushIt.hasNext()) {
+					long packed = flushIt.nextLong();
+					if (flushed < REMESH_CAP) {
+						flush.add(packed);
+						flushed++;
+					} else {
+						carry.add(packed);
+					}
+				}
+				this.dirtySections = carry;
+				this.listener.sectionsChanged(flush);
+			}
 		}
 
 		// 6. settle pass: once everything drained after a chunk-load storm
@@ -678,54 +841,47 @@ public final class LHCEngine {
 		//    and when the verification has drained, re-affirm every section
 		//    touched during the episode, healing dirty marks that were dropped
 		//    while their section was still loading.
-		if (this.pendingScans.isEmpty() && this.nodesToCheck.isEmpty()
-				&& this.incPos.isEmpty() && this.decPos.isEmpty()) {
-			if (this.settleVerifying) {
-				finishSettle();
-			} else if (this.settleArmed) {
-				armSettleVerification();
-			}
-		} else if (this.settleArmed || this.settleVerifying) {
-			// timeout fallback: a source that re-queues work every tick (e.g. a
+		boolean drained = this.pendingScans.isEmpty() && this.nodesToCheck.isEmpty()
+				&& this.incPos.isEmpty() && this.decPos.isEmpty();
+		if (this.settleArmed || this.settleVerifying) {
+			// episode timeout: a source that re-queues work every tick (e.g. a
 			// flickering dynamic source) keeps the queues permanently
-			// non-empty, which would starve the settle pass forever - force
-			// the episode's section re-affirmation after SETTLE_TIMEOUT_TICKS
-			this.settleTicks++;
-			if (this.settleTicks >= SETTLE_TIMEOUT_TICKS) {
-				boolean rearm = this.settleArmed;
-				finishSettle();
-				if (rearm) {
-					// re-arm for the next episode after the forced one
-					armSettleVerification();
+			// non-empty and would starve the settle pass forever - force the
+			// episode to finish after 200 ticks so sections are re-affirmed
+			if (!drained && ++this.settleTicks >= 200) {
+				drained = true;
+			}
+		} else {
+			this.settleTicks = 0;
+		}
+		if (drained) {
+			this.settleTicks = 0;
+			if (this.settleVerifying) {
+				this.settleVerifying = false;
+				if (this.listener != null && !this.episodeSections.isEmpty()) {
+					LongOpenHashSet reMark = new LongOpenHashSet(this.episodeSections);
+					this.episodeSections.clear();
+					this.listener.sectionsChanged(reMark);
 				}
+				int settledCells = fieldSize();
+				int settledSources = sourceCount();
+				// only log when the settled field actually changed - repeated
+				// settle episodes (sources re-verified every episode) would
+				// otherwise spam the log twice per tick
+				if (settledCells != this.lastLoggedCells || settledSources != this.lastLoggedSources) {
+					this.lastLoggedCells = settledCells;
+					this.lastLoggedSources = settledSources;
+					LightHLibEngineLog.LOGGER.info("[LHCE] field settled: {} lit cells, {} sources",
+							settledCells, settledSources);
+				}
+			} else if (this.settleArmed) {
+				this.settleArmed = false;
+				for (LongOpenHashSet sources : this.sourcesByChunk.values()) {
+					this.nodesToCheck.addAll(sources);
+				}
+				this.settleVerifying = true;
 			}
 		}
-	}
-
-	/** Ticks after which a settle episode is force-finished even when work
-	 *  never fully drains. */
-	private static final int SETTLE_TIMEOUT_TICKS = 200;
-
-	private void finishSettle() {
-		this.settleVerifying = false;
-		this.settleArmed = false;
-		this.settleTicks = 0;
-		if (this.listener != null && !this.episodeSections.isEmpty()) {
-			LongOpenHashSet reMark = new LongOpenHashSet(this.episodeSections);
-			this.episodeSections.clear();
-			this.listener.sectionsChanged(reMark);
-		}
-		LightHLibEngineLog.LOGGER.info("[LHCE] field settled: {} lit cells, {} sources",
-				fieldSize(), sourceCount());
-	}
-
-	private void armSettleVerification() {
-		this.settleArmed = false;
-		this.settleTicks = 0;
-		for (LongOpenHashSet sources : this.sourcesByChunk.values()) {
-			this.nodesToCheck.addAll(sources);
-		}
-		this.settleVerifying = true;
 	}
 
 	// --- core algorithm (faithful 16-bit port of the vanilla light engine) ---
@@ -748,7 +904,11 @@ public final class LHCEngine {
 		if (emission > 0) {
 			addSource(pos);
 			recordSourceOverrides(pos, state);
-			enqueueIncrease(pos, increaseFromEmission(emission, sourceFalloff(pos, state)));
+			// the full per-source entry carries the curve aux block
+			// (raw level, center byte, interned curves): without it the wave
+			// never sets FLAG_HAS_CURVE, putCellCurve never runs and every
+			// curve override (command and API alike) is silently ignored
+			enqueueIncrease(pos, sourceEmissionEntry(pos, state, emission));
 		} else {
 			removeSource(pos);
 			// the block is no longer a source: drop every runtime per-position
@@ -761,15 +921,40 @@ public final class LHCEngine {
 		}
 	}
 
-	/** The per-source falloff override of a source cell, or 0 when global. */
-	private int sourceFalloff(long pos, BlockState state) {
+	/** Builds the emission queue entry of a source cell, resolving its full
+	 *  per-source override set: falloff, fringeCurve (for the center byte)
+	 *  and the attenuation curves (interned into the engine's curve tables). */
+	private long sourceEmissionEntry(long pos, BlockState state, int emission) {
+		int falloff = 0;
+		double fringeCurve = LHCEConfig.get().fringeCurve;
+		com.lighthlib.api.MathCurveFunction intensity = null;
+		com.lighthlib.api.MathCurveFunction color = null;
 		if (HLightRegistry.hasAnyBindings()) {
 			HLightRegistry.Entry entry = HLightRegistry.entry(state.getBlock());
-			if (entry != null && entry.overrides() != null && entry.overrides().falloff() != null) {
-				return entry.overrides().falloff();
+			HLightRegistry.Overrides overrides = entry != null ? entry.overrides() : null;
+			if (overrides != null) {
+				if (overrides.falloff() != null) {
+					falloff = overrides.falloff();
+				}
+				if (overrides.fringeCurve() != null) {
+					fringeCurve = overrides.fringeCurve();
+				}
+				intensity = overrides.intensityCurve();
+				color = overrides.colorCurve();
 			}
 		}
-		return 0;
+		return sourceEmissionEntry(emission, falloff, fringeCurve, intensity, color);
+	}
+
+	/** Stores/refreshes the curve payload of a lit cell from a wave's aux data. */
+	private void putCellCurve(long pos, long entry, double distanceRatio) {
+		int iIdx = (int) ((entry >>> INTENSITY_IDX_SHIFT) & 0x7F);
+		int cIdx = (int) ((entry >>> COLOR_IDX_SHIFT) & 0x3F);
+		com.lighthlib.api.MathCurveFunction intensity = iIdx < this.intensityCurveTable.size()
+				? this.intensityCurveTable.get(iIdx) : null;
+		com.lighthlib.api.MathCurveFunction color = cIdx < this.colorCurveTable.size()
+				? this.colorCurveTable.get(cIdx) : null;
+		this.cellCurves.put(pos, new CellCurve(intensity, color, entryCenter(entry), distanceRatio));
 	}
 
 	/** Records the per-source config overrides of a source cell for the render
@@ -779,9 +964,27 @@ public final class LHCEngine {
 			HLightRegistry.Entry entry = HLightRegistry.entry(state.getBlock());
 			HLightRegistry.Overrides overrides = entry != null ? entry.overrides() : null;
 			if (overrides != null && !overrides.isEmpty()) {
+				HLightRegistry.Overrides old = this.sourceOverrideCells.get(pos);
+				boolean curveChanged = old == null
+						? (overrides.intensityCurve() != null || overrides.colorCurve() != null)
+						: (old.intensityCurve() != overrides.intensityCurve()
+								|| old.colorCurve() != overrides.colorCurve());
 				this.sourceOverrideCells.put(pos, overrides);
+				if (curveChanged) {
+					// per-cell curve payloads are only rewritten by BRIGHTER
+					// waves; a curve change at the same emission leaves every
+					// cell's stale CellCurve in place ("already as bright ->
+					// skip"). Collapse + re-flood so the wave re-writes them;
+					// safe self-call: this runs on the engine's own thread
+					// (block change / rescan), so no cross-thread queue access
+					forceReflood(this.scratch.set(pos));
+				}
 			} else {
+				HLightRegistry.Overrides old = this.sourceOverrideCells.get(pos);
 				this.sourceOverrideCells.remove(pos);
+				if (old != null && (old.intensityCurve() != null || old.colorCurve() != null)) {
+					forceReflood(this.scratch.set(pos));
+				}
 			}
 		} else {
 			this.sourceOverrideCells.remove(pos);
@@ -794,6 +997,10 @@ public final class LHCEngine {
 		if (fromEmission(entry) && stored < fromLevel) {
 			setLevel(pos, fromLevel);
 			this.colors.put(pos, sourceColorAt(pos, this.level.getBlockState(this.scratch.set(pos))));
+			if (hasCurve(entry)) {
+				// the source cell itself: distance ratio 0 (center)
+				putCellCurve(pos, entry, 0.0);
+			}
 			stored = fromLevel;
 		}
 		if (stored == fromLevel) {
@@ -818,17 +1025,39 @@ public final class LHCEngine {
 				continue; // neighbor already at least as bright
 			}
 			BlockState nState = this.level.getBlockState(this.scratch.set(n));
-			int cost = ov ? HLibConstants.crossCost(level, nState.getLightDampening(), ovFalloff)
-					: HLibConstants.crossCost(level, nState.getLightDampening());
+			int nDampening = nState.getLightDampening();
+			if (nDampening >= 15) {
+				// Fully opaque block: light cannot enter it, exactly like the
+				// vanilla engine (where 15 levels of cost extinguish any
+				// vanilla source). Without this hard gate, a 16-bit source of
+				// e.g. 50000 loses only 15 levels per stone block (0.03%) and
+				// floods through walls, the ground surface (straight into
+				// caves below) and tinted glass.
+				continue;
+			}
+			int cost = ov ? HLibConstants.crossCost(level, nDampening, ovFalloff)
+					: HLibConstants.crossCost(level, nDampening);
 			int newLevel = level - cost;
 			if (newLevel <= nStored) {
 				continue;
 			}
 			setLevel(n, newLevel);
 			this.colors.put(n, srcColor);
+			if (hasCurve(entry)) {
+				// distance ratio of the dominating wave: consumed level over
+				// the wave's source level (dampening makes occluded cells fade
+				// as if they were farther out)
+				int raw = entryRaw(entry);
+				double dr = raw > 0 ? Math.clamp(1.0 - (double) newLevel / raw, 0.0, 1.0) : 1.0;
+				putCellCurve(n, entry, dr);
+			} else if (this.cellCurves.containsKey(n)) {
+				// taken over by a brighter curve-less source: drop the stale
+				// curve payload so this cell renders engine-default again
+				this.cellCurves.remove(n);
+			}
 			this.markSectionDirty(n);
 			if (newLevel > 1) {
-				enqueueIncrease(n, increaseSkipOne(newLevel, d.getOpposite(), ov, ovFalloff));
+				enqueueIncrease(n, increaseSkipOne(newLevel, d.getOpposite(), ov, ovFalloff, entry));
 			}
 		}
 	}
@@ -859,12 +1088,14 @@ public final class LHCEngine {
 				if (emission > 0) {
 					setLevel(n, emission);
 					this.colors.put(n, sourceColorAt(n, nState));
-					enqueueIncrease(n, increaseFromEmission(emission, sourceFalloff(n, nState)));
+					enqueueIncrease(n, sourceEmissionEntry(n, nState, emission));
 				}
 				this.markSectionDirty(n);
 			} else {
 				// neighbor is brighter than what I provided: it can relight me
-				enqueueIncrease(n, increaseOnlyOne(nStored, d.getOpposite(), false, 0));
+				// (relight waves carry no curve aux; the settle pass re-floods
+				// curve sources with their full payload at quiescence)
+				enqueueIncrease(n, increaseOnlyOne(nStored, d.getOpposite(), false, 0, 0L));
 			}
 		}
 	}
@@ -910,6 +1141,7 @@ public final class LHCEngine {
 				// keep colors consistent with levels: a cell whose level entry
 				// is dropped must not keep a stale provenance color
 				this.colors.remove(pos);
+				this.cellCurves.remove(pos);
 				indexFieldRemove(pos);
 				this.updateFieldActive();
 				// the cell's effectiveColor changed: invalidate render memos
@@ -928,6 +1160,34 @@ public final class LHCEngine {
 			// source was broken and re-placed)
 			this.colorEpoch.incrementAndGet();
 		}
+	}
+
+	/** Reflects an empty/non-empty {@link #levels} transition into
+	 *  {@link #ACTIVE_FIELD_COUNT} (O(1); called on the cell-count paths). */
+	private void updateFieldActive() {
+		boolean active = !this.levels.isEmpty();
+		if (active != this.lighthlib$fieldActive) {
+			this.lighthlib$fieldActive = active;
+			ACTIVE_FIELD_COUNT.addAndGet(active ? 1 : -1);
+		}
+	}
+
+	/**
+	 * True when any engine's field has at least one lit cell. The render
+	 * hooks' low-bit restore gates read this - it stays false while the mod
+	 * is installed with no HLib source placed (registry bindings like the
+	 * test block alone must not re-enable the restore), so vanilla worlds
+	 * render byte-exact vanilla.
+	 */
+	public static boolean hasActiveField() {
+		return ACTIVE_FIELD_COUNT.get() > 0;
+	}
+
+	/** Rough number of queued work nodes (scans + block checks + both wave
+	 *  queues) - the {@code /hl spawncheck} diagnostics read this. */
+	public int pendingCount() {
+		return this.pendingScans.size() + this.nodesToCheck.size()
+				+ this.incPos.size() + this.decPos.size();
 	}
 
 	private void indexFieldAdd(long pos) {

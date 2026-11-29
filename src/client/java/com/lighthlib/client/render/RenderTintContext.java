@@ -155,6 +155,12 @@ public final class RenderTintContext {
 		float ambientFloor = (float) engine.effectiveAmbientFloor(pos);
 		float tintStrength = (float) engine.effectiveTintStrength(pos);
 		float share = brightness / (ambientFloor + brightness);
+		// a per-source color curve fades the tint saturation along the field
+		// (curve input: the cell's distance ratio; 1.0 = full share)
+		LHCEngine.CellCurve curve = engine.cellCurve(pos.asLong());
+		if (curve != null && curve.colorCurve() != null) {
+			share *= (float) curve.colorCurve().evaluate(curve.distanceRatio());
+		}
 		share = (float) Math.min(1.0, share * tintStrength);
 		int r = 255 - (int) ((255 - ARGB.red(color)) * share);
 		int g = 255 - (int) ((255 - ARGB.green(color)) * share);
@@ -259,7 +265,7 @@ public final class RenderTintContext {
 			return -1;
 		}
 		int vanillaByte = realLevel.getBrightness(LightLayer.BLOCK, pos) << 4;
-		int byte01 = HLightMath.smoothBlockByte(h, engine.effectiveFringeCurve(pos));
+		int byte01 = engine.blockByteAt(pos.asLong(), h);
 		if (byte01 <= vanillaByte) {
 			return -1;
 		}

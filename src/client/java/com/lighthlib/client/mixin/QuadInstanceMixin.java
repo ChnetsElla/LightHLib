@@ -19,7 +19,10 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  *
  * <p>This redirect re-applies the original low byte after the vanilla repack,
  * keeping the vanilla emission max (e.g. emissive materials stay full-bright)
- * but restoring LightHLib's sub-texel position whenever it exceeds it.</p>
+ * but restoring LightHLib's sub-texel position whenever it exceeds it. Gated
+ * on {@link LHCEngine#hasActiveField()}: with no HLib source placed anywhere
+ * the vanilla repack is exact, so vanilla worlds render byte-exact vanilla
+ * (registry bindings like the test block alone must not re-enable this).</p>
  */
 @Mixin(QuadInstance.class)
 public abstract class QuadInstanceMixin {
@@ -27,14 +30,13 @@ public abstract class QuadInstanceMixin {
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/util/LightCoordsUtil;lightCoordsWithEmission(II)I"))
 	private static int lighthlib$restoreSubTexelByte(int packed, int emission) {
-		if (!LHCEngine.hasActiveField()) {
-			// 26.3 vanilla also uses bits 0-7 as a smooth block-light byte
-			// (smoothPack); re-ORing them past the emission repack would
-			// brighten vanilla emissive quads in worlds with no HLib source
-			// placed (registry bindings alone must NOT enable this)
-			return LightCoordsUtil.lightCoordsWithEmission(packed, emission);
-		}
 		int result = LightCoordsUtil.lightCoordsWithEmission(packed, emission);
+		if (!LHCEngine.hasActiveField()) {
+			// no HLib source placed: the repack's nibble re-derivation is exact
+			// and the low bits only carry vanilla smooth-light data the repack
+			// is supposed to drop - keep the byte-exact vanilla result
+			return result;
+		}
 		int vanillaByte = result & 0xFF;
 		int subTexelByte = packed & 0xFF;
 		if (subTexelByte > vanillaByte) {

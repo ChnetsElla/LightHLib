@@ -24,6 +24,8 @@ public final class HLightDrop {
 	private Double tintStrength;
 	private Double ambientFloor;
 	private Integer nearestSourceRadius;
+	private MathCurveFunction intensityCurve;
+	private MathCurveFunction colorCurve;
 
 	public HLightDrop() {
 	}
@@ -97,6 +99,66 @@ public final class HLightDrop {
 		return this;
 	}
 
+	// --- attenuation curves (first tier: presets) ---
+
+	/**
+	 * The brightness attenuation shape of this light: how fast the 16-bit
+	 * field fades from the source center (curve input 0.0) to the outermost
+	 * lit cell (curve input 1.0). Pick a ready-made {@link LightCurve}
+	 * preset; {@code null} clears the override (engine-default linear
+	 * falloff). The source center keeps its full brightness - the curve only
+	 * reshapes the falloff between center and reach.
+	 */
+	public HLightDrop intensityCurve(MathCurveFunction curve) {
+		this.intensityCurve = curve;
+		return this;
+	}
+
+	/**
+	 * The color fade of this light: scales the tint saturation along the
+	 * field (1.0 = full saturation where the curve says, 0.0 = color already
+	 * dissolved into the ambient). {@code null} clears the override.
+	 */
+	public HLightDrop colorCurve(MathCurveFunction curve) {
+		this.colorCurve = curve;
+		return this;
+	}
+
+	// --- attenuation curves (second tier: control points) ---
+
+	/**
+	 * Draws the brightness curve through control points: each
+	 * {@link CurvePoint} is a (distanceRatio, intensity) pair, interpolated
+	 * by a cached Catmull-Rom spline that passes exactly through every point.
+	 */
+	public HLightDrop customIntensityCurve(CurvePoint... points) {
+		return intensityCurve(CurvePoint.spline(points));
+	}
+
+	/** Draws the color-fade curve through control points (see
+	 *  {@link #customIntensityCurve(CurvePoint...)}). */
+	public HLightDrop customColorCurve(CurvePoint... points) {
+		return colorCurve(CurvePoint.spline(points));
+	}
+
+	// --- attenuation curves (third tier: math function injection) ---
+
+	/**
+	 * A hand-written brightness curve. The lambda is wrapped in a lookup
+	 * table automatically (see {@link MathCurveFunction#cached}), so plain
+	 * lambdas are safe on the render hot path; return values are clamped to
+	 * 0..1, out-of-range distances clamp to the nearest sample.
+	 */
+	public HLightDrop mathIntensityCurve(MathCurveFunction curve) {
+		return intensityCurve(curve == null ? null : MathCurveFunction.cached(curve));
+	}
+
+	/** A hand-written color-fade curve (see
+	 *  {@link #mathIntensityCurve(MathCurveFunction)}). */
+	public HLightDrop mathColorCurve(MathCurveFunction curve) {
+		return colorCurve(curve == null ? null : MathCurveFunction.cached(curve));
+	}
+
 	ToIntFunction<BlockState> level() {
 		return this.level;
 	}
@@ -112,10 +174,11 @@ public final class HLightDrop {
 	/** The per-source config overrides of this drop (null when none set). */
 	HLightRegistry.Overrides overrides() {
 		if (this.falloff == null && this.fringeCurve == null && this.tintStrength == null
-				&& this.ambientFloor == null && this.nearestSourceRadius == null) {
+				&& this.ambientFloor == null && this.nearestSourceRadius == null
+				&& this.intensityCurve == null && this.colorCurve == null) {
 			return null;
 		}
 		return new HLightRegistry.Overrides(this.falloff, this.fringeCurve, this.tintStrength,
-				this.ambientFloor, this.nearestSourceRadius);
+				this.ambientFloor, this.nearestSourceRadius, this.intensityCurve, this.colorCurve);
 	}
 }

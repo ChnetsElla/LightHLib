@@ -8,7 +8,7 @@ plugins {
 //   gradlew -Pniris build       -> lighthlib-fabric-bata-niris-v1.0  (HDR over-bright lightmap,
 //                                 ships patched core shaders, declares breaks on Iris/Sodium)
 def niris = project.hasProperty('niris')
-version = niris ? 'fabric-beta-niris-v1.0' : version
+version = niris ? 'fabric-beta-niris-v1.1' : version
 
 repositories {
 	// Add repositories to retrieve artifacts from in here.
@@ -51,24 +51,32 @@ dependencies {
 }
 
 processResources {
-	def version = project.version
-	def mixinsExtra = project.hasProperty('niris')
-			? ', { "config": "lighthlib.niris.mixins.json", "environment": "client" }'
-			: ', { "config": "lighthlib.sodium.mixins.json", "environment": "client" }'
-	def breaksExtra = project.hasProperty('niris')
-			? ' "iris": "*", "sodium": "*" '
-			: ''
-	inputs.property "version", version
-	inputs.property "mixinsExtra", mixinsExtra
-	inputs.property "breaksExtra", breaksExtra
+	def modVersion = project.version.toString()
+	def modVersionProp = project.findProperty('mod_version')?.toString() ?: modVersion
+	def nirisFlag = project.hasProperty('niris')
 
-	if (project.hasProperty('niris')) {
-		// niris flavor adds the patched shaders + the niris marker + mixins config
+	def flavorMixins = nirisFlag
+			? '{ "config": "lighthlib.niris.mixins.json", "environment": "client" }'
+			: '{ "config": "lighthlib.sodium.mixins.json", "environment": "client" }'
+
+	def flavorBreaks = nirisFlag
+			? '{ "iris": "*", "sodium": "*" }'
+			: '{}'
+
+	inputs.property "version", modVersion
+	inputs.property "mod_version", modVersionProp
+	inputs.property "flavor_mixins", flavorMixins
+	inputs.property "flavor_breaks", flavorBreaks
+
+	if (nirisFlag) {
 		from('src/niris/resources')
 	}
 
 	filesMatching("fabric.mod.json") {
-		expand "version": version, "mixinsExtra": mixinsExtra, "breaksExtra": breaksExtra
+		expand "version": modVersion,
+		       "mod_version": modVersionProp,
+		       "flavor_mixins": flavorMixins,
+		       "flavor_breaks": flavorBreaks
 	}
 }
 

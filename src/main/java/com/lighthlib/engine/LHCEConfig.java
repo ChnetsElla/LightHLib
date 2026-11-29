@@ -20,8 +20,14 @@ import net.fabricmc.loader.api.FabricLoader;
  */
 public final class LHCEConfig {
 	/** Max propagation work-units per tick, per level. Larger = faster light
-	 *  settling, more main-thread cost. */
-	public int nodeBudgetPerTick = 1048576;
+	 *  settling, more main-thread cost. 65536 keeps a worst-case world-entry
+	 *  flood at ~2-3 ms/tick on a mid-range CPU while still settling a full
+	 *  view-distance field within a couple of seconds; the old 1M default
+	 *  saturated the main thread every tick during the settle storm (the
+	 *  'slideshow on world entry' symptom - each budget unit is a getBlockState
+	 *  + map write, and the resulting per-tick dirty-section flush re-meshed
+	 *  hundreds of sections per tick). */
+	public int nodeBudgetPerTick = 65536;
 
 	/** 16-bit levels subtracted per block of travel through air - the exact
 	 *  vanilla falloff logic scaled to 65535 levels: with the default of 1 a
