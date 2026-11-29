@@ -17,9 +17,13 @@ package com.lighthlib.api;
  */
 public interface LightCurve extends MathCurveFunction {
 
-	/** Vanilla-style uniform falloff: brightness decreases linearly from
-	 *  center to edge. The absolute vanilla look for torches and plain
-	 *  lamps - matches the engine's default (no-curve) rendering. */
+	/** Literal linear falloff: brightness scales straight from center (1.0)
+	 *  down to zero at the edge of coverage. NOTE: this is NOT the same as
+	 *  the engine's default (no-curve) rendering - the default keeps cells at
+	 *  near-full brightness across the whole covered range and only fades in
+	 *  the fringe, so a LINEAR-bound field looks dramatically darker and its
+	 *  color tint weaker by comparison. For the no-curve default look, bind
+	 *  {@link #CONSTANT} (or simply no curve at all). */
 	LightCurve VANILLA = preset("vanilla", t -> 1.0 - t);
 
 	/** Alias of {@link #VANILLA}. */

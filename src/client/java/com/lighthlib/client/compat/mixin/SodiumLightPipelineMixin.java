@@ -62,9 +62,10 @@ public abstract class SodiumLightPipelineMixin {
 				lm[i] = (lm[i] & ~0xFF) | hByte;
 			}
 		}
-		// 2) per-position vertex color multiply (100% of the source RGB)
+		// 2) per-position vertex color multiply (100% of the source RGB,
+		//    optionally blended with the runner-up contributor's color)
 		if (quad instanceof MutableQuadViewImpl mutable) {
-			int color = engine.effectiveColor(pos);
+			int color = engine.renderColor(pos);
 			if (color != HLightMath.WHITE_RGB) {
 				int tint = 0xFF000000 | color;
 				for (int i = 0; i < 4; i++) {

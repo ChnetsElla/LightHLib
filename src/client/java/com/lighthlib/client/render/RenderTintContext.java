@@ -77,12 +77,12 @@ public final class RenderTintContext {
 			return;
 		}
 		LHCEngine engine = LHCEngine.forLevel(realLevel);
-		int color = engine.effectiveColor(pos);
+		int color = engine.renderColor(pos);
 		if (color == HLightMath.WHITE_RGB && quad != null) {
 			// opaque surfaces of low-level fields carry no light in their own
 			// cell (full dampening); the face is actually lit by the adjacent
 			// cell, so sample the face's direction offset once more
-			color = engine.effectiveColor(pos.relative(quad.direction()));
+			color = engine.renderColor(pos.relative(quad.direction()));
 		}
 		if (color == HLightMath.WHITE_RGB) {
 			return;
@@ -115,12 +115,12 @@ public final class RenderTintContext {
 			return;
 		}
 		LHCEngine engine = LHCEngine.forLevel(realLevel);
-		int color = engine.effectiveColor(pos);
+		int color = engine.renderColor(pos);
 		if (color == HLightMath.WHITE_RGB) {
 			// opaque surfaces of low-level fields carry no light in their own
 			// cell (full dampening); the face is actually lit by the adjacent
 			// cell, so sample the quad's light face offset once more
-			color = engine.effectiveColor(pos.relative(quad.lightFace()));
+			color = engine.renderColor(pos.relative(quad.lightFace()));
 		}
 		if (color == HLightMath.WHITE_RGB) {
 			return;
@@ -260,7 +260,7 @@ public final class RenderTintContext {
 		if (h <= 0) {
 			return -1;
 		}
-		int color = engine.effectiveColor(pos);
+		int color = engine.renderColor(pos);
 		if (color == HLightMath.WHITE_RGB) {
 			return -1;
 		}

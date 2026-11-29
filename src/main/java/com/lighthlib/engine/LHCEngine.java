@@ -180,12 +180,31 @@ public final class LHCEngine {
 		return falloffFlag ? (e & ~FALLOFF_MASK) | Math.min(falloff, 7) : e & ~FALLOFF_MASK;
 	}
 
+	/** Decrease waves carry the provenance color of the light being removed in
+	 *  the bits the increase-side curve aux would occupy (decrease entries use
+	 *  none of them): 0 = not a removal wave (no runner-up pruning). */
+	private static long decreaseAll(int fromLevel, int dyingColor) {
+		return ((long) fromLevel << LEVEL_SHIFT) | ALL_DIRS_MASK
+				| ((long) (dyingColor & 0xFFFFFF) << RAW_SHIFT);
+	}
+
 	private static long decreaseAll(int fromLevel) {
-		return ((long) fromLevel << LEVEL_SHIFT) | ALL_DIRS_MASK;
+		return decreaseAll(fromLevel, 0);
+	}
+
+	private static long decreaseSkipOne(int fromLevel, Direction skip, int dyingColor) {
+		return ((long) fromLevel << LEVEL_SHIFT) | (ALL_DIRS_MASK & ~(1L << (DIR_SHIFT + skip.ordinal())))
+				| ((long) (dyingColor & 0xFFFFFF) << RAW_SHIFT);
 	}
 
 	private static long decreaseSkipOne(int fromLevel, Direction skip) {
-		return ((long) fromLevel << LEVEL_SHIFT) | (ALL_DIRS_MASK & ~(1L << (DIR_SHIFT + skip.ordinal())));
+		return decreaseSkipOne(fromLevel, skip, 0);
+	}
+
+	/** The provenance color of the light a decrease wave is removing (0 when
+	 *  the wave removes nothing, e.g. the PULL_LIGHT_IN probe). */
+	private static int entryDyingColor(long entry) {
+		return (int) ((entry >>> RAW_SHIFT) & 0xFFFFFF);
 	}
 
 	private static int entryLevel(long entry) {
@@ -241,6 +260,14 @@ public final class LHCEngine {
 			new java.util.concurrent.atomic.AtomicInteger();
 	/** Provenance color per lit cell; default full white. Same threading as above. */
 	private final Long2IntMap colors = Long2IntMaps.synchronize(new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(1024));
+	/** Runner-up (second-brightest, differently-colored) contributor per lit
+	 *  cell for render-time color blending: its level and provenance color.
+	 *  Sparse - only written where the runner-up's color differs from the
+	 *  primary's. Same threading as {@link #colors}. */
+	private final Long2IntMap secondaryLevels =
+			Long2IntMaps.synchronize(new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(256));
+	private final Long2IntMap secondaryColors =
+			Long2IntMaps.synchronize(new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(256));
 
 	/**
 	 * Attenuation-curve payload per lit cell, carried from the dominating
@@ -581,6 +608,60 @@ public final class LHCEngine {
 	}
 
 	/**
+	 * The render color of a lit cell with optional color blending: the primary
+	 * provenance color mixed with the runner-up contributor's color, each
+	 * weighted by the square of its 16-bit level (perceptual weighting).
+	 * Returns the plain primary color when blending is disabled
+	 * ({@code enableColorBlending}), when no differently-colored runner-up is
+	 * recorded at the cell, or when the position carries no HLib light.
+	 */
+	public int renderColor(BlockPos pos) {
+		int primary = effectiveColor(pos);
+		long packed = pos.asLong();
+		if (this.levels.get(packed) <= 0) {
+			return primary; // unlit: never blends
+		}
+		if (!LHCEConfig.get().enableColorBlending) {
+			return primary;
+		}
+		int level2 = this.secondaryLevels.get(packed);
+		if (level2 <= 0) {
+			return primary;
+		}
+		int color2 = this.secondaryColors.get(packed);
+		if (color2 == primary || color2 == 0 || color2 == HLightMath.WHITE_RGB) {
+			return primary;
+		}
+		int level1 = this.levels.get(packed);
+		if (level1 <= 0) {
+			return primary;
+		}
+		long w1 = (long) level1 * level1;
+		long w2 = (long) level2 * level2;
+		long total = w1 + w2;
+		int r1 = (primary >>> 16) & 0xFF, g1 = (primary >>> 8) & 0xFF, b1 = primary & 0xFF;
+		int r2 = (color2 >>> 16) & 0xFF, g2 = (color2 >>> 8) & 0xFF, b2 = color2 & 0xFF;
+		int r = (int) ((r1 * w1 + r2 * w2) / total);
+		int g = (int) ((g1 * w1 + g2 * w2) / total);
+		int b = (int) ((b1 * w1 + b2 * w2) / total);
+		return 0xFF000000 | (r << 16) | (g << 8) | b;
+	}
+
+	/** Records the runner-up contributor of a cell for render-time color
+	 *  blending: keeps the strongest seen so far (monotone - a later weaker
+	 *  pass never demotes, a same-color refresh never fights itself). White
+	 *  and "none" (0) carry no color and are never recorded. */
+	private void putSecondary(long pos, int color, int level) {
+		if (color == 0 || color == HLightMath.WHITE_RGB) {
+			return;
+		}
+		if (level > this.secondaryLevels.get(pos)) {
+			this.secondaryLevels.put(pos, level);
+			this.secondaryColors.put(pos, color);
+		}
+	}
+
+	/**
 	 * Color resolution for a lit cell, robust against a stale provenance map:
 	 * the user's explicit per-position override on the nearest source wins over
 	 * a provenance color that still looks like that source's registered
@@ -677,9 +758,10 @@ public final class LHCEngine {
 		long packed = pos.asLong();
 		int stored = this.levels.get(packed);
 		if (stored > 0) {
+			int dyingColor = this.colors.get(packed);
 			setLevel(packed, 0);
 			this.colors.remove(packed);
-			enqueueDecrease(packed, decreaseAll(stored));
+			enqueueDecrease(packed, decreaseAll(stored, dyingColor));
 		}
 		this.nodesToCheck.add(packed);
 	}
@@ -743,6 +825,8 @@ public final class LHCEngine {
 			long pos = it.nextLong();
 			this.levels.remove(pos);
 			this.colors.remove(pos);
+			this.secondaryLevels.remove(pos);
+			this.secondaryColors.remove(pos);
 			this.cellCurves.remove(pos);
 			this.sourceOverrideCells.remove(pos);
 		}
@@ -895,8 +979,11 @@ public final class LHCEngine {
 		int stored = this.levels.get(pos);
 
 		if (emission < stored) {
+			// the light being removed carries its provenance color into the
+			// decrease wave, so runner-up records of that color get pruned
+			int dyingColor = this.colors.get(pos);
 			setLevel(pos, 0);
-			enqueueDecrease(pos, decreaseAll(stored));
+			enqueueDecrease(pos, decreaseAll(stored, dyingColor));
 		} else {
 			// vanilla PULL_LIGHT_IN: unconditionally pull light from neighbors
 			enqueueDecrease(pos, decreaseAll(0));
@@ -944,6 +1031,28 @@ public final class LHCEngine {
 			}
 		}
 		return sourceEmissionEntry(emission, falloff, fringeCurve, intensity, color);
+	}
+
+	/** Rebuilds a wave's curve aux block from a surviving cell's stored
+	 *  {@link CellCurve}, so relight waves re-paint the curve payload of the
+	 *  cells they light instead of stripping it (the raw level is recovered
+	 *  from the stored distance ratio: dr = 1 - level/raw). Returns 0 when
+	 *  the survivor carries no curves. */
+	private long relightAux(long survivorPos, int survivorLevel) {
+		CellCurve pc = this.cellCurves.get(survivorPos);
+		if (pc == null || (pc.intensityCurve() == null && pc.colorCurve() == null)) {
+			return 0L;
+		}
+		double dr = pc.distanceRatio();
+		int raw = dr < 1.0
+				? Math.max(1, (int) Math.round(survivorLevel / (1.0 - dr))) : survivorLevel;
+		int iIdx = pc.intensityCurve() != null ? this.internIntensity(pc.intensityCurve()) : 0xFF;
+		int cIdx = pc.colorCurve() != null ? this.internColor(pc.colorCurve()) : 0xFF;
+		return FLAG_HAS_CURVE
+				| ((long) raw << RAW_SHIFT)
+				| ((long) pc.centerByte() << CENTER_SHIFT)
+				| ((long) iIdx << INTENSITY_IDX_SHIFT)
+				| ((long) cIdx << COLOR_IDX_SHIFT);
 	}
 
 	/** Stores/refreshes the curve payload of a lit cell from a wave's aux data. */
@@ -995,13 +1104,26 @@ public final class LHCEngine {
 		int stored = this.levels.get(pos);
 		int fromLevel = entryLevel(entry);
 		if (fromEmission(entry) && stored < fromLevel) {
+			int newColor = sourceColorAt(pos, this.level.getBlockState(this.scratch.set(pos)));
+			// color blending: the light previously dominating this cell
+			// becomes the runner-up candidate when differently colored
+			int oldColor = this.colors.get(pos);
+			if (oldColor != newColor && oldColor != HLightMath.WHITE_RGB) {
+				putSecondary(pos, oldColor, stored);
+			}
 			setLevel(pos, fromLevel);
-			this.colors.put(pos, sourceColorAt(pos, this.level.getBlockState(this.scratch.set(pos))));
+			this.colors.put(pos, newColor);
 			if (hasCurve(entry)) {
 				// the source cell itself: distance ratio 0 (center)
 				putCellCurve(pos, entry, 0.0);
 			}
 			stored = fromLevel;
+		} else if (fromEmission(entry) && stored == fromLevel && hasCurve(entry)
+				&& !this.cellCurves.containsKey(pos)) {
+			// re-verify pass over an already-lit source whose curve payload was
+			// stripped (a curve-less relight once passed through this cell):
+			// restore it so the wave below re-paints the downstream cells
+			putCellCurve(pos, entry, 0.0);
 		}
 		if (stored == fromLevel) {
 			propagateIncrease(pos, entry, stored);
@@ -1022,7 +1144,46 @@ public final class LHCEngine {
 			}
 			int nStored = this.levels.get(n);
 			if (level - 1 <= nStored) {
-				continue; // neighbor already at least as bright
+				// equal-level curve heal: relight waves (decrease cascades) used
+				// to write cells without their source's curve payload, and this
+				// skip then froze the loss forever - the cell rendered with the
+				// engine-default byte mapping while its curve-bound neighbors
+				// used the curve mapping (patchy over-bright blocks "covering"
+				// the field). When this wave carries a curve and the cell has
+				// none, repaint it - but only on an exact level match, so
+				// weaker waves and other sources' ties never steal a
+				// provenance they don't own.
+				if (hasCurve(entry) && nStored > 0 && !this.cellCurves.containsKey(n)) {
+					BlockState nState = this.level.getBlockState(this.scratch.set(n));
+					int nDampening = nState.getLightDampening();
+					if (nDampening < 15) {
+						int cost = ov ? HLibConstants.crossCost(level, nDampening, ovFalloff)
+								: HLibConstants.crossCost(level, nDampening);
+						if (level - cost == nStored) {
+							int raw = entryRaw(entry);
+							double dr = raw > 0
+									? Math.clamp(1.0 - (double) nStored / raw, 0.0, 1.0) : 1.0;
+							putCellCurve(n, entry, dr);
+							this.markSectionDirty(n);
+						}
+					}
+				}
+				// color blending: the losing wave may still be the runner-up
+				// contributor here when its color differs from the primary's
+				int pColor = this.colors.get(n);
+				if (srcColor != pColor && srcColor != HLightMath.WHITE_RGB) {
+					BlockState nState = this.level.getBlockState(this.scratch.set(n));
+					int nDampening = nState.getLightDampening();
+					if (nDampening < 15) {
+						int cost = ov ? HLibConstants.crossCost(level, nDampening, ovFalloff)
+								: HLibConstants.crossCost(level, nDampening);
+						int newLevel = level - cost;
+						if (newLevel > 0) {
+							putSecondary(n, srcColor, newLevel);
+						}
+					}
+				}
+				continue;
 			}
 			BlockState nState = this.level.getBlockState(this.scratch.set(n));
 			int nDampening = nState.getLightDampening();
@@ -1040,6 +1201,12 @@ public final class LHCEngine {
 			int newLevel = level - cost;
 			if (newLevel <= nStored) {
 				continue;
+			}
+			// color blending: the displaced primary becomes the runner-up
+			// candidate (the incoming wave takes the primary slot below)
+			int oldColor = this.colors.get(n);
+			if (oldColor != srcColor && oldColor != HLightMath.WHITE_RGB) {
+				putSecondary(n, oldColor, nStored);
 			}
 			setLevel(n, newLevel);
 			this.colors.put(n, srcColor);
@@ -1064,6 +1231,8 @@ public final class LHCEngine {
 
 	private void propagateDecrease(long pos, long entry) {
 		int fromLevel = entryLevel(entry);
+		// the provenance color of the light this wave is removing (0 = probe)
+		int dyingColor = entryDyingColor(entry);
 		for (Direction d : DIRECTIONS) {
 			if (!propagatesIn(entry, d)) {
 				continue;
@@ -1083,7 +1252,7 @@ public final class LHCEngine {
 				setLevel(n, 0);
 				this.colors.remove(n);
 				if (emission < nStored) {
-					enqueueDecrease(n, decreaseSkipOne(nStored, d.getOpposite()));
+					enqueueDecrease(n, decreaseSkipOne(nStored, d.getOpposite(), dyingColor));
 				}
 				if (emission > 0) {
 					setLevel(n, emission);
@@ -1092,10 +1261,19 @@ public final class LHCEngine {
 				}
 				this.markSectionDirty(n);
 			} else {
+				// color blending: when the runner-up recorded at this surviving
+				// cell belongs to the light being removed, drop it (a same-color
+				// source elsewhere re-fills it at the next settle re-verify)
+				if (dyingColor != 0 && this.secondaryColors.get(n) == dyingColor) {
+					this.secondaryLevels.remove(n);
+					this.secondaryColors.remove(n);
+				}
 				// neighbor is brighter than what I provided: it can relight me
-				// (relight waves carry no curve aux; the settle pass re-floods
-				// curve sources with their full payload at quiescence)
-				enqueueIncrease(n, increaseOnlyOne(nStored, d.getOpposite(), false, 0, 0L));
+				// - carrying the survivor's own curve payload, so re-lit cells
+				// keep their source's attenuation curves (a curve-less relight
+				// used to strip them, freezing the loss via the equal-level skip)
+				enqueueIncrease(n, increaseOnlyOne(nStored, d.getOpposite(), false, 0,
+						relightAux(n, nStored)));
 			}
 		}
 	}
@@ -1139,8 +1317,11 @@ public final class LHCEngine {
 		if (level <= 0) {
 			if (this.levels.remove(pos) != 0) {
 				// keep colors consistent with levels: a cell whose level entry
-				// is dropped must not keep a stale provenance color
+				// is dropped must not keep a stale provenance color (nor a
+				// stale blending runner-up)
 				this.colors.remove(pos);
+				this.secondaryLevels.remove(pos);
+				this.secondaryColors.remove(pos);
 				this.cellCurves.remove(pos);
 				indexFieldRemove(pos);
 				this.updateFieldActive();

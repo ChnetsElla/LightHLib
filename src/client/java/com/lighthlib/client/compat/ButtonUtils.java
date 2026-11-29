@@ -51,6 +51,47 @@ final class ButtonUtils {
 		};
 	}
 
+	/** Slider for the editable composite: message is the plain label (the live
+	 *  value is shown by the separate EditBox beside the slider's right end). */
+	static final class PlainSlider extends AbstractSliderButton {
+		private final double min;
+		private final double max;
+		private final java.util.function.DoubleConsumer setter;
+
+		PlainSlider(String label, double min, double max,
+				java.util.function.DoubleSupplier getter,
+				java.util.function.DoubleConsumer setter) {
+			super(0, 0, 150, 20, Component.literal(label),
+					(getter.getAsDouble() - min) / (max - min));
+			this.min = min;
+			this.max = max;
+			this.setter = setter;
+			updateMessage();
+		}
+
+		@Override
+		protected void updateMessage() {
+			// label only: the EditBox overlay shows the live value
+		}
+
+		@Override
+		protected void applyValue() {
+			this.setter.accept(this.min + this.value * (this.max - this.min));
+		}
+
+		/** Repositions the handle for a value set externally (typed into the
+		 *  EditBox) without re-invoking the setter chain. */
+		void setExternal(double v) {
+			this.value = Math.clamp((v - this.min) / (this.max - this.min), 0.0, 1.0);
+			updateMessage();
+		}
+	}
+
+	static PlainSlider plainSlider(String label, double min, double max,
+			java.util.function.DoubleSupplier getter, java.util.function.DoubleConsumer setter) {
+		return new PlainSlider(label, min, max, getter, setter);
+	}
+
 	static AbstractWidget width(AbstractWidget widget, int width) {
 		widget.setWidth(width);
 		return widget;

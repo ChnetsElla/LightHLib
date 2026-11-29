@@ -22,6 +22,7 @@ final class LHCEConfigHolder {
 		screen.tintStrength = config.tintStrength;
 		screen.nirisExtensionCurve = config.nirisExtensionCurve;
 		screen.takeOverVanillaLighting = config.takeOverVanillaLighting;
+		screen.enableColorBlending = config.enableColorBlending;
 	}
 
 	static void saveFrom(LHConfigScreen screen) {
@@ -36,6 +37,7 @@ final class LHCEConfigHolder {
 		fresh.tintStrength = screen.tintStrength;
 		fresh.nirisExtensionCurve = screen.nirisExtensionCurve;
 		fresh.takeOverVanillaLighting = screen.takeOverVanillaLighting;
+		fresh.enableColorBlending = screen.enableColorBlending;
 		LHCEConfig.applyAndSave(fresh);
 		SectionRefresher.refresh();
 	}

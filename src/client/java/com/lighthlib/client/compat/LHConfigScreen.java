@@ -14,8 +14,8 @@ import net.minecraft.network.chat.Component;
 /**
  * Vanilla-style configuration screen for LightHLib (opened from ModMenu).
  *
- * <p>No scrolling list: the 9 config widgets are laid out directly on the
- * screen in two columns (5 + 4), with the label baked into each widget's
+ * <p>No scrolling list: the 11 config widgets are laid out directly on the
+ * screen in two columns (5 + 6), with the label baked into each widget's
  * message text, plus "保存并关闭" / "取消" buttons in the footer. Direct
  * widget placement keeps MC 26.3's extract-render pipeline (positioning and
  * hit-testing) working without a custom list container.</p>
@@ -34,6 +34,7 @@ public final class LHConfigScreen extends Screen {
 	double tintStrength;
 	double nirisExtensionCurve;
 	boolean takeOverVanillaLighting;
+	boolean enableColorBlending;
 
 	public LHConfigScreen(Screen parent) {
 		super(Component.literal("LightHLib 配置"));
@@ -43,7 +44,7 @@ public final class LHConfigScreen extends Screen {
 
 	@Override
 	protected void init() {
-		int colW = 150;
+		int colW = 200;
 		int gap = 10;
 		int leftX = (this.width - colW * 2 - gap) / 2;
 		int rightX = leftX + colW + gap;
@@ -53,7 +54,7 @@ public final class LHConfigScreen extends Screen {
 		// left column (5 rows)
 		addRenderableWidget(col(leftX, topY, "节点预算/刻", sliderInt("节点预算/刻", 1024, 1 << 22,
 				() -> nodeBudgetPerTick, v -> nodeBudgetPerTick = v)));
-		addRenderableWidget(col(leftX, topY + rowH, "每方块衰减", sliderInt("每方块衰减", 1, 4096,
+		addRenderableWidget(col(leftX, topY + rowH, "每方块衰减", sliderInt("每方块衰减", 1, 7,
 				() -> falloffPerBlock, v -> falloffPerBlock = v)));
 		addRenderableWidget(col(leftX, topY + rowH * 2, "边缘曲线", sliderDouble("边缘曲线", 1.0, 2.0,
 				() -> fringeCurve, v -> fringeCurve = v)));
@@ -62,16 +63,18 @@ public final class LHConfigScreen extends Screen {
 		addRenderableWidget(col(leftX, topY + rowH * 4, "染色强度", sliderDouble("染色强度", 0.0, 2.0,
 				() -> tintStrength, v -> tintStrength = v)));
 
-		// right column (4 rows)
+		// right column (6 rows): the two color switches lead at the top
 		addRenderableWidget(col(rightX, topY, "彩色光照", toggle("彩色光照", enableColoredLight,
 				v -> enableColoredLight = v)));
-		addRenderableWidget(col(rightX, topY + rowH, "启动日志", toggle("启动日志", logStartupInfo,
+		addRenderableWidget(col(rightX, topY + rowH, "重叠混色", toggle("重叠混色",
+				enableColorBlending, v -> enableColorBlending = v)));
+		addRenderableWidget(col(rightX, topY + rowH * 2, "启动日志", toggle("启动日志", logStartupInfo,
 				v -> logStartupInfo = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 2, "环境光下限", sliderDouble("环境光下限", 0.05, 2.0,
+		addRenderableWidget(col(rightX, topY + rowH * 3, "环境光下限", sliderDouble("环境光下限", 0.05, 2.0,
 				() -> ambientFloor, v -> ambientFloor = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 3, "niris 扩展曲线", sliderDouble("niris 扩展曲线", 0.3, 2.0,
+		addRenderableWidget(col(rightX, topY + rowH * 4, "niris 扩展曲线", sliderDouble("niris 扩展曲线", 0.3, 2.0,
 				() -> nirisExtensionCurve, v -> nirisExtensionCurve = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 4,
+		addRenderableWidget(col(rightX, topY + rowH * 5,
 				HLightMath.NIRIS ? "接管原版光照" : "接管原版光照(仅niris)",
 				toggle(HLightMath.NIRIS ? "接管原版光照" : "接管原版光照(仅niris)",
 						takeOverVanillaLighting, v -> takeOverVanillaLighting = v)));
@@ -86,7 +89,7 @@ public final class LHConfigScreen extends Screen {
 	private AbstractWidget col(int x, int y, String label, AbstractWidget widget) {
 		widget.setX(x);
 		widget.setY(y);
-		widget.setWidth(150);
+		widget.setWidth(200);
 		widget.setHeight(20);
 		return widget;
 	}
@@ -98,7 +101,7 @@ public final class LHConfigScreen extends Screen {
 
 	private AbstractWidget sliderInt(String label, int min, int max,
 			java.util.function.IntSupplier getter, java.util.function.IntConsumer setter) {
-		return ButtonUtils.slider(label, min, max, getter.getAsInt(),
+		return new EditableSlider(this, label, min, max,
 				() -> (double) getter.getAsInt(),
 				v -> setter.accept((int) Math.round(v)),
 				v -> (double) (int) Math.round(v));
@@ -106,7 +109,7 @@ public final class LHConfigScreen extends Screen {
 
 	private AbstractWidget sliderDouble(String label, double min, double max,
 			java.util.function.DoubleSupplier getter, java.util.function.DoubleConsumer setter) {
-		return ButtonUtils.slider(label, min, max, getter.getAsDouble(), getter, setter,
+		return new EditableSlider(this, label, min, max, getter, setter,
 				v -> Double.parseDouble(String.format("%.3f", v)));
 	}
 

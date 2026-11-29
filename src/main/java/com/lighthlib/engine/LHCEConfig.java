@@ -81,6 +81,15 @@ public final class LHCEConfig {
 	 *  Clamped to [0.3, 2.0]. */
 	public double nirisExtensionCurve = 0.7;
 
+	/** Whether overlapping differently-colored HLib lights blend smoothly at
+	 *  render time: each cell mixes its two strongest differently-colored
+	 *  contributors, weighted by brightness (squared levels), instead of the
+	 *  dominant color painting the whole cell (hard provenance boundary).
+	 *  The flood keeps its provenance model either way - blending happens
+	 *  only when the field is sampled for rendering. Toggleable at runtime
+	 *  via the ModMenu screen or {@code /hl reload}. */
+	public boolean enableColorBlending = true;
+
 	/** Whether HLib takes over the rendering of vanilla light content
 	 *  (niris build only). When false (default), lightmap bytes 0..240 -
 	 *  the entire vanilla range - render exactly vanilla (stepped 16-level
@@ -154,6 +163,7 @@ public final class LHCEConfig {
 				+ ", ambientFloor=" + fresh.ambientFloor + ", tintStrength=" + fresh.tintStrength
 				+ ", nirisExtensionCurve=" + fresh.nirisExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
+				+ ", colorBlending=" + fresh.enableColorBlending
 				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting;
 	}
 
@@ -178,6 +188,7 @@ public final class LHCEConfig {
 				+ ", ambientFloor=" + fresh.ambientFloor + ", tintStrength=" + fresh.tintStrength
 				+ ", nirisExtensionCurve=" + fresh.nirisExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
+				+ ", colorBlending=" + fresh.enableColorBlending
 				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting;
 	}
 }
