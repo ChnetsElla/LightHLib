@@ -49,6 +49,7 @@ public final class LightInit {
 	private Double nirisExtensionCurve;
 	private Boolean takeOverVanillaLighting;
 	private Boolean enableColorBlending;
+	private Boolean useVanillaLightLogic;
 
 	LightInit() {
 	}
@@ -133,6 +134,15 @@ public final class LightInit {
 		return this;
 	}
 
+	/** Whether HLib light mimics vanilla light logic (monster spawning,
+	 *  snow/ice melting, crop growth - true, the default) or applies none
+	 *  of it ({@code LightHLib.vanillaLightLogic} semantics). Rendering is
+	 *  never affected by this entry. */
+	public LightInit setVanillaLightLogic(boolean useVanilla) {
+		this.useVanillaLightLogic = useVanilla;
+		return this;
+	}
+
 	// ---- the build: solidify, persist, swap in, remesh ----
 
 	/**
@@ -143,20 +153,8 @@ public final class LightInit {
 	 * {@link GlobalLightConfig} snapshot (ModMenu shows the same values).
 	 */
 	public GlobalLightConfig build() {
-		LHCEConfig live = LHCEConfig.get();
-		LHCEConfig fresh = new LHCEConfig();
 		// inherit every current entry (config file / ModMenu / previous init)
-		fresh.nodeBudgetPerTick = live.nodeBudgetPerTick;
-		fresh.falloffPerBlock = live.falloffPerBlock;
-		fresh.fringeCurve = live.fringeCurve;
-		fresh.enableColoredLight = live.enableColoredLight;
-		fresh.logStartupInfo = live.logStartupInfo;
-		fresh.nearestSourceRadius = live.nearestSourceRadius;
-		fresh.ambientFloor = live.ambientFloor;
-		fresh.tintStrength = live.tintStrength;
-		fresh.nirisExtensionCurve = live.nirisExtensionCurve;
-		fresh.takeOverVanillaLighting = live.takeOverVanillaLighting;
-		fresh.enableColorBlending = live.enableColorBlending;
+		LHCEConfig fresh = LHCEConfig.get().copy();
 		// override with the explicitly chained entries
 		if (this.nodeBudgetPerTick != null) {
 			fresh.nodeBudgetPerTick = this.nodeBudgetPerTick;
@@ -190,6 +188,9 @@ public final class LightInit {
 		}
 		if (this.enableColorBlending != null) {
 			fresh.enableColorBlending = this.enableColorBlending;
+		}
+		if (this.useVanillaLightLogic != null) {
+			fresh.useVanillaLightLogic = this.useVanillaLightLogic;
 		}
 		String summary = LHCEConfig.applyAndSave(fresh);
 		LightHLibImpl.requestRemesh();

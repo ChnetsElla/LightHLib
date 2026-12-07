@@ -185,31 +185,12 @@ public final class LHCEngine {
 		return falloffFlag ? (e & ~FALLOFF_MASK) | Math.min(falloff, 7) : e & ~FALLOFF_MASK;
 	}
 
-	/** Decrease waves carry the provenance color of the light being removed in
-	 *  the bits the increase-side curve aux would occupy (decrease entries use
-	 *  none of them): 0 = not a removal wave (no runner-up pruning). */
-	private static long decreaseAll(int fromLevel, int dyingColor) {
-		return ((long) fromLevel << LEVEL_SHIFT) | ALL_DIRS_MASK
-				| ((long) (dyingColor & 0xFFFFFF) << RAW_SHIFT);
-	}
-
 	private static long decreaseAll(int fromLevel) {
-		return decreaseAll(fromLevel, 0);
-	}
-
-	private static long decreaseSkipOne(int fromLevel, Direction skip, int dyingColor) {
-		return ((long) fromLevel << LEVEL_SHIFT) | (ALL_DIRS_MASK & ~(1L << (DIR_SHIFT + skip.ordinal())))
-				| ((long) (dyingColor & 0xFFFFFF) << RAW_SHIFT);
+		return ((long) fromLevel << LEVEL_SHIFT) | ALL_DIRS_MASK;
 	}
 
 	private static long decreaseSkipOne(int fromLevel, Direction skip) {
-		return decreaseSkipOne(fromLevel, skip, 0);
-	}
-
-	/** The provenance color of the light a decrease wave is removing (0 when
-	 *  the wave removes nothing, e.g. the PULL_LIGHT_IN probe). */
-	private static int entryDyingColor(long entry) {
-		return (int) ((entry >>> RAW_SHIFT) & 0xFFFFFF);
+		return ((long) fromLevel << LEVEL_SHIFT) | (ALL_DIRS_MASK & ~(1L << (DIR_SHIFT + skip.ordinal())));
 	}
 
 	private static int entryLevel(long entry) {
@@ -329,18 +310,33 @@ public final class LHCEngine {
 	 *  Keyed by packed pos, same threading as sourceColorOverrides. */
 	private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<HLightRegistry.Overrides> sourceOverrideCells =
 			new Long2ObjectOpenHashMap<>();
-	/** Bumped whenever a source color override changes; invalidates the
-	 *  per-thread fallback memo of {@link #effectiveColor}. */
-	private final java.util.concurrent.atomic.AtomicLong colorEpoch =
-			new java.util.concurrent.atomic.AtomicLong();
+	/** Per-section color version: bumped whenever a cell's color-affecting
+	 *  state changes. The {@link #effectiveColor} fallback memo validates
+	 *  against the version of the sampled position's own section - a memo
+	 *  for one position can only go stale through a change to that same
+	 *  section, so one bump invalidates exactly that section's memos instead
+	 *  of the whole field (the old global epoch killed every memo on any
+	 *  cell's change, pinning hit rates near zero in dynamic-source scenes). */
+	private final Long2IntMap sectionColorVersions =
+			Long2IntMaps.synchronize(new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(64));
 	/** Per-thread single-entry memo of the last fallback resolution:
-	 *  {@code [packedPos, color, epoch]}. */
+	 *  {@code [packedPos, color, sectionColorVersion]}. */
 	private final ThreadLocal<long[]> colorFallbackMemo =
 			ThreadLocal.withInitial(() -> new long[3]);
 	/** pos -> chunk index of field entries, for unload cleanup. */
 	private final Long2ObjectOpenHashMap<LongOpenHashSet> fieldByChunk = new Long2ObjectOpenHashMap<>();
 	/** Known HLib sources per chunk (packed positions). */
-	private final Long2ObjectOpenHashMap<LongOpenHashSet> sourcesByChunk = new Long2ObjectOpenHashMap<>();
+	/** Chunk -> registered source positions (packed). Package-private: the
+	 *  logic light event scanner iterates the live event sources directly. */
+	final Long2ObjectOpenHashMap<LongOpenHashSet> sourcesByChunk = new Long2ObjectOpenHashMap<>();
+
+	/** Logic light event state (server engines only): entity UUID ->
+	 *  the event-source positions (packed) the entity was inside last tick,
+	 *  mapped to the game tick of its last throttled stay trigger. Written by
+	 *  {@link LightEventScanner} on the level's tick thread. */
+	final it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap<java.util.UUID,
+			it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap> eventStates =
+			new it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap<>();
 	/** Chunks scanned at least once while loaded. */
 	private final LongOpenHashSet scannedChunks = new LongOpenHashSet();
 	/** Chunks waiting to be scanned. */
@@ -357,6 +353,25 @@ public final class LHCEngine {
 	private final BlockPos.MutableBlockPos scratchB = new BlockPos.MutableBlockPos();
 
 	private SectionUpdateListener listener;
+
+	/** Config snapshot taken at tick() start: engine-thread work inside one
+	 *  tick (budget, falloff, fringe) resolves against this stable
+	 *  reference, so a mid-tick reload (/hl reload, ModMenu) can no longer
+	 *  mix halves of two configs inside a single wave pass. Null before the
+	 *  first tick - callers fall back to the live singleton. */
+	private volatile LHCEConfig tickConfig;
+
+	/** The tick-start config snapshot (live singleton before the first tick). */
+	private LHCEConfig cfg() {
+		LHCEConfig c = this.tickConfig;
+		return c != null ? c : LHCEConfig.get();
+	}
+
+	/** Flood cost with the tick-snapshot falloff (per-source falloff overrides
+	 *  keep using the explicit three-argument form). */
+	private int crossCost(int level, int dampening) {
+		return HLibConstants.crossCost(level, dampening, cfg().falloffPerBlock);
+	}
 	private boolean rescanAll;
 
 	private LHCEngine(Level level) {
@@ -561,16 +576,26 @@ public final class LHCEngine {
 	 *  provenance repaint in place of the registered block color. */
 	public void setSourceColor(BlockPos pos, int rgb) {
 		this.sourceColorOverrides.put(pos.asLong(), rgb & 0xFFFFFF);
-		this.colorEpoch.incrementAndGet();
+		this.bumpSectionColorVersion(pos.asLong());
 	}
 
 	/** Clears the per-position source color override at a position (e.g. when
 	 *  the source block there is removed), so a later source at the same
-	 *  position starts from its registered color again. Also bumps the color
-	 *  epoch, invalidating every effectiveColor memo. */
+	 *  position starts from its registered color again. Also bumps the
+	 *  section's color version, invalidating the effectiveColor memos of that
+	 *  section. */
 	public void clearSourceColor(BlockPos pos) {
 		if (this.sourceColorOverrides.remove(pos.asLong()) != -1) {
-			this.colorEpoch.incrementAndGet();
+			this.bumpSectionColorVersion(pos.asLong());
+		}
+	}
+
+	/** Bumps the color version of the cell's section (see
+	 *  {@link #sectionColorVersions}). */
+	private void bumpSectionColorVersion(long packedPos) {
+		long section = SectionPos.blockToSection(packedPos);
+		synchronized (this.sectionColorVersions) {
+			this.sectionColorVersions.put(section, this.sectionColorVersions.get(section) + 1);
 		}
 	}
 
@@ -601,14 +626,18 @@ public final class LHCEngine {
 		if (this.levels.get(packed) <= 0) {
 			return HLightMath.WHITE_RGB;
 		}
+		// read the section version BEFORE resolving: a bump landing mid-resolve
+		// then stamps the old version, so the next lookup re-resolves
+		// (conservative; the memo never serves through a change it missed)
+		int version = this.sectionColorVersions.get(SectionPos.blockToSection(packed));
 		long[] memo = this.colorFallbackMemo.get();
-		if (memo[0] == packed && memo[2] == this.colorEpoch.get()) {
+		if (memo[0] == packed && memo[2] == version) {
 			return (int) memo[1];
 		}
 		int color = this.resolveColor(pos, packed);
 		memo[0] = packed;
 		memo[1] = color;
-		memo[2] = this.colorEpoch.get();
+		memo[2] = version;
 		return color;
 	}
 
@@ -656,6 +685,49 @@ public final class LHCEngine {
 	 *  blending: keeps the strongest seen so far (monotone - a later weaker
 	 *  pass never demotes, a same-color refresh never fights itself). White
 	 *  and "none" (0) carry no color and are never recorded. */
+	/** Settle-time safety net for render blending: runner-up records whose
+	 *  color matches no living source of this level are leftovers of a removed
+	 *  light that some removal path missed - drop them and dirty their
+	 *  sections so no phantom tint survives a light's removal. Runs once per
+	 *  settle episode (sparse: only overlaps carry records at all). */
+	private void sweepOrphanSecondaries() {
+		if (this.secondaryColors.isEmpty()) {
+			return;
+		}
+		it.unimi.dsi.fastutil.ints.IntOpenHashSet liveColors =
+				new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+		for (LongOpenHashSet sources : this.sourcesByChunk.values()) {
+			for (LongIterator it = sources.iterator(); it.hasNext(); ) {
+				liveColors.add(this.sourceColorOf(BlockPos.of(it.nextLong())) & 0xFFFFFF);
+			}
+		}
+		// mobile (entity/item) sources live outside sourcesByChunk: their
+		// colors come from the provenance map at their last emitted cell
+		for (it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object> e
+				: this.mobileSources.object2LongEntrySet()) {
+			long src = e.getLongValue();
+			if (src != 0) {
+				liveColors.add(this.colors.get(src) & 0xFFFFFF);
+			}
+		}
+		it.unimi.dsi.fastutil.longs.LongArrayList orphans =
+				new it.unimi.dsi.fastutil.longs.LongArrayList();
+		synchronized (this.secondaryColors) {
+			for (it.unimi.dsi.fastutil.longs.Long2IntMap.Entry e
+					: this.secondaryColors.long2IntEntrySet()) {
+				if (!liveColors.contains(e.getIntValue() & 0xFFFFFF)) {
+					orphans.add(e.getLongKey());
+				}
+			}
+		}
+		for (it.unimi.dsi.fastutil.longs.LongIterator it = orphans.iterator(); it.hasNext(); ) {
+			long pos = it.nextLong();
+			this.secondaryLevels.remove(pos);
+			this.secondaryColors.remove(pos);
+			this.markSectionDirty(pos);
+		}
+	}
+
 	private void putSecondary(long pos, int color, int level) {
 		if (color == 0 || color == HLightMath.WHITE_RGB) {
 			return;
@@ -663,6 +735,10 @@ public final class LHCEngine {
 		if (level > this.secondaryLevels.get(pos)) {
 			this.secondaryLevels.put(pos, level);
 			this.secondaryColors.put(pos, color);
+			// the cell's blended render color changed: its section mesh must
+			// rebuild, or the old mix stays baked in the vertices (phantom
+			// tint after the runner-up contributor's light was removed)
+			this.markSectionDirty(pos);
 		}
 	}
 
@@ -763,10 +839,9 @@ public final class LHCEngine {
 		long packed = pos.asLong();
 		int stored = this.levels.get(packed);
 		if (stored > 0) {
-			int dyingColor = this.colors.get(packed);
 			setLevel(packed, 0);
 			this.colors.remove(packed);
-			enqueueDecrease(packed, decreaseAll(stored, dyingColor));
+			enqueueDecrease(packed, decreaseAll(stored));
 		}
 		this.nodesToCheck.add(packed);
 	}
@@ -873,10 +948,9 @@ public final class LHCEngine {
 	private void dropMobileCell(long packed) {
 		int stored = this.levels.get(packed);
 		if (stored > 0) {
-			int dyingColor = this.colors.get(packed);
 			setLevel(packed, 0);
 			this.colors.remove(packed);
-			enqueueDecrease(packed, decreaseAll(stored, dyingColor));
+			enqueueDecrease(packed, decreaseAll(stored));
 			this.markSectionDirty(packed);
 		}
 		this.sourceOverrideCells.remove(packed);
@@ -967,6 +1041,11 @@ public final class LHCEngine {
 		if (!HLightRegistry.hasAnyBindings()) {
 			return;
 		}
+		// per-tick config snapshot: everything this tick resolves against one
+		// stable reference - a mid-tick reload can no longer mix two configs
+		// inside a single wave pass
+		LHCEConfig cfg = LHCEConfig.get();
+		this.tickConfig = cfg;
 		// 0. world-entry safety rescan: the chunk-load storm's per-chunk settle
 		//    episodes each race the next chunk's integration - a flood wave
 		//    stops at the then-unloaded border and an episode can drain and end
@@ -978,7 +1057,7 @@ public final class LHCEngine {
 			this.entryRescanDone = true;
 			requestRescanAll();
 		}
-		long budget = LHCEConfig.get().nodeBudgetPerTick;
+		long budget = cfg.nodeBudgetPerTick;
 
 		if (this.rescanAll) {
 			this.rescanAll = false;
@@ -1085,6 +1164,10 @@ public final class LHCEngine {
 					this.episodeSections.clear();
 					this.listener.sectionsChanged(reMark);
 				}
+				// blending safety net: drop runner-up records whose color no
+				// longer belongs to any living source of this level - leftovers
+				// of a removed light that some path missed
+				sweepOrphanSecondaries();
 				int settledCells = fieldSize();
 				int settledSources = sourceCount();
 				// only log when the settled field actually changed - repeated
@@ -1117,11 +1200,8 @@ public final class LHCEngine {
 		int stored = this.levels.get(pos);
 
 		if (emission < stored) {
-			// the light being removed carries its provenance color into the
-			// decrease wave, so runner-up records of that color get pruned
-			int dyingColor = this.colors.get(pos);
 			setLevel(pos, 0);
-			enqueueDecrease(pos, decreaseAll(stored, dyingColor));
+			enqueueDecrease(pos, decreaseAll(stored));
 		} else {
 			// vanilla PULL_LIGHT_IN: unconditionally pull light from neighbors
 			enqueueDecrease(pos, decreaseAll(0));
@@ -1151,7 +1231,7 @@ public final class LHCEngine {
 	 *  and the attenuation curves (interned into the engine's curve tables). */
 	private long sourceEmissionEntry(long pos, BlockState state, int emission) {
 		int falloff = 0;
-		double fringeCurve = LHCEConfig.get().fringeCurve;
+		double fringeCurve = cfg().fringeCurve;
 		com.lighthlib.api.MathCurveFunction intensity = null;
 		com.lighthlib.api.MathCurveFunction color = null;
 		if (HLightRegistry.hasAnyBindings()) {
@@ -1296,7 +1376,7 @@ public final class LHCEngine {
 					int nDampening = nState.getLightDampening();
 					if (nDampening < 15) {
 						int cost = ov ? HLibConstants.crossCost(level, nDampening, ovFalloff)
-								: HLibConstants.crossCost(level, nDampening);
+								: crossCost(level, nDampening);
 						if (level - cost == nStored) {
 							int raw = entryRaw(entry);
 							double dr = raw > 0
@@ -1314,7 +1394,7 @@ public final class LHCEngine {
 					int nDampening = nState.getLightDampening();
 					if (nDampening < 15) {
 						int cost = ov ? HLibConstants.crossCost(level, nDampening, ovFalloff)
-								: HLibConstants.crossCost(level, nDampening);
+								: crossCost(level, nDampening);
 						int newLevel = level - cost;
 						if (newLevel > 0) {
 							putSecondary(n, srcColor, newLevel);
@@ -1335,7 +1415,7 @@ public final class LHCEngine {
 				continue;
 			}
 			int cost = ov ? HLibConstants.crossCost(level, nDampening, ovFalloff)
-					: HLibConstants.crossCost(level, nDampening);
+					: crossCost(level, nDampening);
 			int newLevel = level - cost;
 			if (newLevel <= nStored) {
 				continue;
@@ -1369,8 +1449,6 @@ public final class LHCEngine {
 
 	private void propagateDecrease(long pos, long entry) {
 		int fromLevel = entryLevel(entry);
-		// the provenance color of the light this wave is removing (0 = probe)
-		int dyingColor = entryDyingColor(entry);
 		for (Direction d : DIRECTIONS) {
 			if (!propagatesIn(entry, d)) {
 				continue;
@@ -1390,7 +1468,7 @@ public final class LHCEngine {
 				setLevel(n, 0);
 				this.colors.remove(n);
 				if (emission < nStored) {
-					enqueueDecrease(n, decreaseSkipOne(nStored, d.getOpposite(), dyingColor));
+					enqueueDecrease(n, decreaseSkipOne(nStored, d.getOpposite()));
 				}
 				if (emission > 0) {
 					setLevel(n, emission);
@@ -1399,13 +1477,13 @@ public final class LHCEngine {
 				}
 				this.markSectionDirty(n);
 			} else {
-				// color blending: when the runner-up recorded at this surviving
-				// cell belongs to the light being removed, drop it (a same-color
-				// source elsewhere re-fills it at the next settle re-verify)
-				if (dyingColor != 0 && this.secondaryColors.get(n) == dyingColor) {
-					this.secondaryLevels.remove(n);
-					this.secondaryColors.remove(n);
-				}
+				// re-derive this survivor's render-blend runner-up from its
+				// CURRENT neighbors: a removed or weakened contributor no
+				// longer sticks. (The old color-match delete was two-edged: a
+				// weakened same-color source left its stale runner-up level,
+				// and a co-located same-color source's record was deleted
+				// wholesale even while that color still lived.)
+				recomputeSecondary(n);
 				// neighbor is brighter than what I provided: it can relight me
 				// - carrying the survivor's own curve payload, so re-lit cells
 				// keep their source's attenuation curves (a curve-less relight
@@ -1413,6 +1491,51 @@ public final class LHCEngine {
 				enqueueIncrease(n, increaseOnlyOne(nStored, d.getOpposite(), false, 0,
 						relightAux(n, nStored)));
 			}
+		}
+	}
+
+	/**
+	 * Deterministically re-derives a lit cell's render-blend runner-up from
+	 * its six neighbors' CURRENT field state: the strongest different-color
+	 * arrival ({@code neighborLevel - crossCost(neighborLevel, this cell's
+	 * dampening)}, the same cost model the flood uses; no record when no
+	 * differently-colored neighbor lights it). Called on the survivors a
+	 * decrease wave passes - every primary change re-derives its neighbors'
+	 * records, so removed, weakened and co-located same-color contributors
+	 * all converge instead of leaving stale monotone entries. Marks the
+	 * section dirty only when the record actually changed.
+	 */
+	private void recomputeSecondary(long n) {
+		int pc = this.colors.get(n);
+		int best = 0;
+		int bestColor = 0;
+		BlockState nState = this.level.getBlockState(this.scratch.set(n));
+		int nDampening = nState.getLightDampening();
+		for (Direction d : DIRECTIONS) {
+			long s = BlockPos.offset(n, d);
+			int sl = this.levels.get(s);
+			int sc = this.colors.get(s);
+			if (sl <= 0 || sc == 0 || sc == pc || sc == HLightMath.WHITE_RGB) {
+				continue;
+			}
+			int arrival = sl - this.crossCost(sl, nDampening);
+			if (arrival > best) {
+				best = arrival;
+				bestColor = sc;
+			}
+		}
+		int oldLevel = this.secondaryLevels.get(n);
+		int oldColor = this.secondaryColors.get(n);
+		if (bestColor == 0) {
+			if (oldLevel != 0) {
+				this.secondaryLevels.remove(n);
+				this.secondaryColors.remove(n);
+				this.markSectionDirty(n);
+			}
+		} else if (best != oldLevel || bestColor != oldColor) {
+			this.secondaryLevels.put(n, best);
+			this.secondaryColors.put(n, bestColor);
+			this.markSectionDirty(n);
 		}
 	}
 
@@ -1470,8 +1593,9 @@ public final class LHCEngine {
 				this.cellCurves.remove(pos);
 				indexFieldRemove(pos);
 				this.updateFieldActive();
-				// the cell's effectiveColor changed: invalidate render memos
-				this.colorEpoch.incrementAndGet();
+				// the cell's effectiveColor changed: invalidate this
+				// section's render memos
+				this.bumpSectionColorVersion(pos);
 			}
 			return;
 		}
@@ -1484,7 +1608,7 @@ public final class LHCEngine {
 			// color right around this call, so the render memo must not serve
 			// the previous color (stale-memo bug seen on particles after a
 			// source was broken and re-placed)
-			this.colorEpoch.incrementAndGet();
+			this.bumpSectionColorVersion(pos);
 		}
 	}
 
@@ -1514,6 +1638,36 @@ public final class LHCEngine {
 	public int pendingCount() {
 		return this.pendingScans.size() + this.nodesToCheck.size()
 				+ this.incPos.size() + this.decPos.size();
+	}
+
+	/** Diagnostics for {@code /hl status}: dirty-section backlog (throttle
+	 *  carry). */
+	public int dirtySectionCount() {
+		return this.dirtySections.size();
+	}
+
+	/** Diagnostics for {@code /hl status}: cross-thread reflood backlog. */
+	public int crossThreadCheckCount() {
+		return this.crossThreadChecks.size();
+	}
+
+	/** Diagnostics for {@code /hl status}: render-blend runner-up records. */
+	public int secondaryColorCount() {
+		return this.secondaryColors.size();
+	}
+
+	/** Diagnostics for {@code /hl status}: whether the section-dirty listener
+	 *  is attached (client engines: yes; server engines: none by design). */
+	public boolean hasUpdateListener() {
+		return this.listener != null;
+	}
+
+	/** Diagnostics for {@code /hl status}: the settle episode's phase. */
+	public String settleState() {
+		if (this.settleVerifying) {
+			return "VERIFYING/" + this.settleTicks + "t";
+		}
+		return this.settleArmed ? "ARMED" : "QUIESCENT";
 	}
 
 	private void indexFieldAdd(long pos) {

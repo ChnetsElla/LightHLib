@@ -23,6 +23,7 @@ final class LHCEConfigHolder {
 		screen.nirisExtensionCurve = config.nirisExtensionCurve;
 		screen.takeOverVanillaLighting = config.takeOverVanillaLighting;
 		screen.enableColorBlending = config.enableColorBlending;
+		screen.useVanillaLightLogic = config.useVanillaLightLogic;
 	}
 
 	static void saveFrom(LHConfigScreen screen) {
@@ -38,6 +39,7 @@ final class LHCEConfigHolder {
 		fresh.nirisExtensionCurve = screen.nirisExtensionCurve;
 		fresh.takeOverVanillaLighting = screen.takeOverVanillaLighting;
 		fresh.enableColorBlending = screen.enableColorBlending;
+		fresh.useVanillaLightLogic = screen.useVanillaLightLogic;
 		LHCEConfig.applyAndSave(fresh);
 		SectionRefresher.refresh();
 	}

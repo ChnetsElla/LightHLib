@@ -27,7 +27,8 @@ public record GlobalLightConfig(
 		double tintStrength,
 		double nirisExtensionCurve,
 		boolean takeOverVanillaLighting,
-		boolean enableColorBlending) {
+		boolean enableColorBlending,
+		boolean useVanillaLightLogic) {
 
 	/** Whether a {@code LightHLib.init()...build()} ever completed in this
 	 *  process (first build logs the init banner, later builds log a warning
@@ -60,7 +61,8 @@ public record GlobalLightConfig(
 				c.tintStrength,
 				c.nirisExtensionCurve,
 				c.takeOverVanillaLighting,
-				c.enableColorBlending);
+				c.enableColorBlending,
+				c.useVanillaLightLogic);
 	}
 
 	@Override
@@ -75,6 +77,7 @@ public record GlobalLightConfig(
 				+ ", nearestSourceRadius=" + nearestSourceRadius
 				+ ", nirisExtensionCurve=" + nirisExtensionCurve
 				+ ", takeOverVanillaLighting=" + takeOverVanillaLighting
+				+ ", vanillaLightLogic=" + useVanillaLightLogic
 				+ ", startupLog=" + logStartupInfo + "]";
 	}
 }

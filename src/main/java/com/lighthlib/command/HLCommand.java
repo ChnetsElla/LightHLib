@@ -82,6 +82,8 @@ public final class HLCommand {
 				.then(curveBranch(Commands.literal("curve")))
 				.then(Commands.literal("spawncheck")
 						.executes(ctx -> spawnCheck(ctx.getSource())))
+				.then(Commands.literal("status")
+						.executes(ctx -> status(ctx.getSource())))
 				.then(Commands.literal("info")
 						.executes(ctx -> info(ctx.getSource())))
 				.then(Commands.literal("reload")
@@ -307,15 +309,55 @@ public final class HLCommand {
 		LHCEngine engine = LightHLib.LHCE(level);
 		int h = engine.getHLight(pos);
 		int vanillaBlock = level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, pos);
-		int boostedBlock = Math.max(vanillaBlock, engine.spawnNibbleAt(pos.asLong(), h));
+		boolean vanillaLogic = com.lighthlib.engine.LHCEConfig.get().useVanillaLightLogic;
+		int boostedBlock = vanillaLogic
+				? Math.max(vanillaBlock, engine.spawnNibbleAt(pos.asLong(), h))
+				: vanillaBlock;
 		boolean tooBrightToSpawn = boostedBlock > 0;
 		source.sendSuccess(() -> Component.literal(String.format(
 				"Spawn gate at %s: vanilla BLOCK light %d/15, HLib light %d/%d, "
-						+ "spawn-gate reads %d/15 -> monsters %s",
+						+ "spawn-gate reads %d/15 (HLib vanilla light logic %s) -> monsters %s",
 				pos.toShortString(), vanillaBlock, h, HLightMath.MAX_HLIGHT,
-				boostedBlock, tooBrightToSpawn ? "CANNOT spawn (too bright)"
+				boostedBlock, vanillaLogic ? "ON: HLib light follows vanilla rules"
+						: "OFF: HLib light applies no vanilla logic",
+				tooBrightToSpawn ? "CANNOT spawn (too bright)"
 						: "can spawn (dark enough)")), false);
 		return tooBrightToSpawn ? 1 : 0;
+	}
+
+	/**
+	 * Engine observability: both engines' binding state, field/queue stats,
+	 * settle phase and the effective config (with its version). Answers
+	 * "what is actually running right now" before anyone guesses.
+	 */
+	private static int status(CommandSourceStack source)
+			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+		ServerPlayer player = source.getPlayerOrException();
+		Level level = player.level();
+		LHCEngine server = LightHLib.LHCE(level);
+		StringBuilder text = new StringBuilder(String.format(
+				"[status] server: spawnListener=%s lit=%d sources=%d secondary=%d pending=%d dirty=%d xthread=%d settle=%s",
+				com.lighthlib.impl.LightHLibImpl.isLightEngineBound(level) ? "bound" : "UNBOUND",
+				server.fieldSize(), server.sourceCount(), server.secondaryColorCount(),
+				server.pendingCount(), server.dirtySectionCount(), server.crossThreadCheckCount(),
+				server.settleState()));
+		Level clientLevel = LHCEngine.clientLevel();
+		if (clientLevel != null) {
+			LHCEngine client = LHCEngine.forLevel(clientLevel);
+			text.append(String.format(
+					" | client: renderListener=%s (light-engine unbound by design) lit=%d sources=%d secondary=%d pending=%d dirty=%d settle=%s",
+					client.hasUpdateListener() ? "bound" : "none",
+					client.fieldSize(), client.sourceCount(), client.secondaryColorCount(),
+					client.pendingCount(), client.dirtySectionCount(), client.settleState()));
+		}
+		com.lighthlib.engine.LHCEConfig cfg = com.lighthlib.engine.LHCEConfig.get();
+		text.append(String.format(
+				" | cfg v=%d: budget=%d falloff=%d fringe=%.2f blend=%s vanillaLogic=%s",
+				com.lighthlib.engine.LHCEConfig.appliedCount(), cfg.nodeBudgetPerTick,
+				cfg.falloffPerBlock, cfg.fringeCurve, cfg.enableColorBlending ? "on" : "off",
+				cfg.useVanillaLightLogic ? "on" : "off"));
+		source.sendSuccess(() -> Component.literal(text.toString()), false);
+		return 1;
 	}
 
 	private static int query(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {

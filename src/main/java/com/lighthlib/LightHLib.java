@@ -374,18 +374,7 @@ public class LightHLib implements ModInitializer {
 	 * @return the new value
 	 */
 	public static boolean HLibAccessToOriginalContent(boolean takeOver) {
-		LHCEConfig fresh = new LHCEConfig();
-		LHCEConfig live = LHCEConfig.get();
-		fresh.nodeBudgetPerTick = live.nodeBudgetPerTick;
-		fresh.falloffPerBlock = live.falloffPerBlock;
-		fresh.fringeCurve = live.fringeCurve;
-		fresh.nearestSourceRadius = live.nearestSourceRadius;
-		fresh.ambientFloor = live.ambientFloor;
-		fresh.tintStrength = live.tintStrength;
-		fresh.nirisExtensionCurve = live.nirisExtensionCurve;
-		fresh.enableColoredLight = live.enableColoredLight;
-		fresh.logStartupInfo = live.logStartupInfo;
-		fresh.enableColorBlending = live.enableColorBlending;
+		LHCEConfig fresh = LHCEConfig.get().copy();
 		fresh.takeOverVanillaLighting = takeOver;
 		LHCEConfig.applyAndSave(fresh);
 		return takeOver;
@@ -400,6 +389,41 @@ public class LightHLib implements ModInitializer {
 	 */
 	public static boolean HLibAccessToOriginalContent() {
 		return LHCEConfig.get().takeOverVanillaLighting;
+	}
+
+	/**
+	 * Sets whether HLib light MIMICS vanilla light logic (monster spawning,
+	 * snow/ice melting, crop growth - every vanilla gameplay system that
+	 * reads block light): with true (the default) the 16-bit field
+	 * participates in those systems at the vanilla thresholds, at any
+	 * level (0..65535); with false HLib light applies no vanilla light
+	 * logic at all - gameplay stays pure vanilla and mods define their own
+	 * light logic (e.g. via the LightEvent system). The setter persists to
+	 * {@code config/lighthlib.json} and takes effect immediately (the very
+	 * next gameplay light query); rendering is never affected. Returns the
+	 * new value.
+	 *
+	 * <pre>{@code
+	 * // this mod's world: HLib light is visual + event-only, no vanilla rules:
+	 * LightHLib.vanillaLightLogic(false);
+	 * }</pre>
+	 */
+	public static boolean vanillaLightLogic(boolean useVanilla) {
+		LHCEConfig fresh = LHCEConfig.get().copy();
+		fresh.useVanillaLightLogic = useVanilla;
+		LHCEConfig.applyAndSave(fresh);
+		return useVanilla;
+	}
+
+	/**
+	 * Whether HLib light currently mimics vanilla light logic (spawning,
+	 * melting, growth - true, the default) or applies none of it (false:
+	 * gameplay reads pure vanilla, custom logic via the LightEvent system).
+	 * Mirrors the {@code useVanillaLightLogic} entry of
+	 * {@code config/lighthlib.json} and the ModMenu toggle.
+	 */
+	public static boolean vanillaLightLogic() {
+		return LHCEConfig.get().useVanillaLightLogic;
 	}
 
 	/** Asks the engine to rescan every known chunk of this level (e.g. after runtime bindings). */
@@ -615,6 +639,10 @@ public class LightHLib implements ModInitializer {
 			// their waves drain in the very same tick
 			LightHLibImpl.syncMobileSources(level, level.getAllEntities(), null);
 			LightHLibImpl.tickLevel(level);
+			// logic light events (enter/stay/exit) after the engine tick, on
+			// the server main thread (the level's tick thread)
+			com.lighthlib.engine.LightEventScanner.scan(
+					com.lighthlib.impl.LightHLibImpl.engine(level));
 		});
 		ServerChunkEvents.CHUNK_LOAD.register((level, chunk, isNew) ->
 				LightHLibImpl.onChunkLoad(level, chunk.getPos()));

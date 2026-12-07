@@ -28,6 +28,7 @@ import net.minecraft.world.item.ItemStack;
  * sources. The sync collapses the old cell when a source moves, despawns or
  * is unloaded, so no phantom light is left behind.</p>
  */
+@org.jetbrains.annotations.ApiStatus.Experimental
 public final class MobileLightRegistry {
 	/** A resolved mobile light: the clamped 16-bit emission, the packed
 	 *  0xRRGGBB color and optional per-source config overrides. */

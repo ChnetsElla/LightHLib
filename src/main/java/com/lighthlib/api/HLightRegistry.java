@@ -225,6 +225,17 @@ public final class HLightRegistry {
 				existing != null ? existing.overrides() : null, light.overrides())
 				: (existing != null ? existing.overrides() : null);
 		ENTRIES.put(block, new Entry(fn, color, dynamic, light, overrides));
+		if (light.events() != null) {
+			anyEventLights = true;
+		}
+	}
+
+	/** True once any bound HLight carries logic light events - the per-tick
+	 *  event scanner early-outs on this (zero cost when no mod uses events). */
+	private static volatile boolean anyEventLights;
+
+	public static boolean hasEventLights() {
+		return anyEventLights;
 	}
 
 	/** Binds per-source config overrides to a block (runtime form of the

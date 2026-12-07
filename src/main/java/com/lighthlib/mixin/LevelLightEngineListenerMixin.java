@@ -28,13 +28,21 @@ public abstract class LevelLightEngineListenerMixin {
 	private void lighthlib$wrapBlockListener(net.minecraft.world.level.LightLayer layer,
 			CallbackInfoReturnable<LayerLightEventListener> cir) {
 		if (layer != LightLayer.BLOCK
-				|| !com.lighthlib.api.HLightRegistry.hasAnyBindings()) {
-			return;
+				|| !com.lighthlib.api.HLightRegistry.hasAnyBindings()
+				|| !com.lighthlib.engine.LHCEConfig.get().useVanillaLightLogic) {
+			return; // custom light logic mode: HLib light has no vanilla gameplay rules
 		}
 		LayerLightEventListener vanilla = cir.getReturnValue();
 		LHCEngine engine = LightHLibImpl.engineForLightEngine(
 				(net.minecraft.world.level.lighting.LevelLightEngine) (Object) this);
 		if (engine == null) {
+			return;
+		}
+		if (engine.level().isClientSide()) {
+			// server-only by design: gameplay consumers read the server level's
+			// engine; client render tint gates must keep comparing against
+			// PURE vanilla readings (a wrapped client reading would suppress
+			// tints in exactly the HLib-lit corners they are meant for)
 			return;
 		}
 		cir.setReturnValue(new HLibBoostedListener(vanilla, engine));

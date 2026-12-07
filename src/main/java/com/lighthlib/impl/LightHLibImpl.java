@@ -27,6 +27,15 @@ import net.minecraft.world.level.lighting.LevelLightEngine;
 public final class LightHLibImpl {
 	private static final Map<Level, LHCEngine> ENGINES =
 			Collections.synchronizedMap(new WeakHashMap<>());
+	/** SERVER-SIDE ONLY by design: gameplay light consumers (the spawn gate,
+	 *  snow/ice melting, crop growth - everything that reads block light for
+	 *  logic) run on the server level, which ServerLevelEvents.LOAD keeps
+	 *  registered here. The client level's light engine is deliberately NOT
+	 *  bound: client render brightness flows through the LightCoordsUtil
+	 *  hooks, and the render tint gates compare against PURE vanilla
+	 *  readings - a client binding would only corrupt those gates. The two
+	 *  gameplay mixins enforce this with an isClientSide guard. Never infer
+	 *  a BY_LIGHT_ENGINE entry from an ENGINES (level-keyed) one. */
 	private static final Map<LevelLightEngine, LHCEngine> BY_LIGHT_ENGINE = new ConcurrentHashMap<>();
 
 	private LightHLibImpl() {
@@ -43,6 +52,12 @@ public final class LightHLibImpl {
 
 	public static LHCEngine engineForLightEngine(LevelLightEngine lightEngine) {
 		return BY_LIGHT_ENGINE.get(lightEngine);
+	}
+
+	/** {@code /hl status} diagnostics: whether the level's light engine is
+	 *  registered in the (server-only by design) gameplay binding map. */
+	public static boolean isLightEngineBound(Level level) {
+		return level != null && BY_LIGHT_ENGINE.containsKey(level.getLightEngine());
 	}
 
 	/** Called from the LevelChunk mixin on every block change. */

@@ -20,8 +20,16 @@ public abstract class LevelLightEngineMixin {
 	@Inject(method = "getRawBrightness", at = @At("RETURN"), cancellable = true)
 	private void lighthlib$boostRawBrightness(BlockPos pos, int amount,
 											  CallbackInfoReturnable<Integer> cir) {
+		if (!com.lighthlib.engine.LHCEConfig.get().useVanillaLightLogic) {
+			return; // custom light logic mode: HLib light applies no vanilla gameplay rules
+		}
 		LHCEngine engine = LightHLibImpl.engineForLightEngine((LevelLightEngine) (Object) this);
 		if (engine == null) {
+			return;
+		}
+		if (engine.level().isClientSide()) {
+			// server-only by design (see LightHLibImpl.BY_LIGHT_ENGINE): the
+			// client's gameplay-prediction reads stay pure vanilla
 			return;
 		}
 		int h = engine.getHLight(pos);

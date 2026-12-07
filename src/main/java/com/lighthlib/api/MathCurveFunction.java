@@ -27,6 +27,7 @@ package com.lighthlib.api;
  * }</pre>
  */
 @FunctionalInterface
+@org.jetbrains.annotations.ApiStatus.Experimental
 public interface MathCurveFunction {
 	/** The table resolution of {@link #cached} wrappers (1 &lt;&lt; 10). */
 	int LUT_SIZE = 1024;

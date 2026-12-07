@@ -1,7 +1,11 @@
 package com.lighthlib.api;
 
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.ToIntFunction;
 
+import net.minecraft.core.Holder;
+import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
@@ -32,6 +36,18 @@ public final class HLightDrop {
 	private Integer nearestSourceRadius;
 	private MathCurveFunction intensityCurve;
 	private MathCurveFunction colorCurve;
+
+	// --- logic light events (server-side enter/stay/exit lifecycle) ---
+
+	private Consumer<Entity> evEnter;
+	private BiConsumer<Entity, LightEventContext> evStay;
+	private Consumer<Entity> evExit;
+	private LightEventHandler evHandler;
+	private Holder<MobEffect> evEnterEffect;
+	private int evEnterEffectDuration = 200;
+	private int evEnterEffectAmplifier;
+	private int evStayInterval = 20;
+	private int evScanRadius;
 
 	public HLightDrop() {
 	}
@@ -65,6 +81,7 @@ public final class HLightDrop {
 	 * HLight may define both, so the same light object can sit on a block,
 	 * an item and an entity at once.</p>
 	 */
+	@org.jetbrains.annotations.ApiStatus.Experimental
 	public HLightDrop HItemLevel(ToIntFunction<ItemStack> itemLevel) {
 		this.itemLevel = itemLevel;
 		return this;
@@ -77,6 +94,7 @@ public final class HLightDrop {
 	 *
 	 * <p>Independent of the block-state level ({@link #HlightLevel}).</p>
 	 */
+	@org.jetbrains.annotations.ApiStatus.Experimental
 	public HLightDrop HEntityLevel(ToIntFunction<Entity> entityLevel) {
 		this.entityLevel = entityLevel;
 		return this;
@@ -163,12 +181,14 @@ public final class HLightDrop {
 	 * {@link CurvePoint} is a (distanceRatio, intensity) pair, interpolated
 	 * by a cached Catmull-Rom spline that passes exactly through every point.
 	 */
+	@org.jetbrains.annotations.ApiStatus.Experimental
 	public HLightDrop customIntensityCurve(CurvePoint... points) {
 		return intensityCurve(CurvePoint.spline(points));
 	}
 
 	/** Draws the color-fade curve through control points (see
 	 *  {@link #customIntensityCurve(CurvePoint...)}). */
+	@org.jetbrains.annotations.ApiStatus.Experimental
 	public HLightDrop customColorCurve(CurvePoint... points) {
 		return colorCurve(CurvePoint.spline(points));
 	}
@@ -181,14 +201,94 @@ public final class HLightDrop {
 	 * lambdas are safe on the render hot path; return values are clamped to
 	 * 0..1, out-of-range distances clamp to the nearest sample.
 	 */
+	@org.jetbrains.annotations.ApiStatus.Experimental
 	public HLightDrop mathIntensityCurve(MathCurveFunction curve) {
 		return intensityCurve(curve == null ? null : MathCurveFunction.cached(curve));
 	}
 
 	/** A hand-written color-fade curve (see
 	 *  {@link #mathIntensityCurve(MathCurveFunction)}). */
+	@org.jetbrains.annotations.ApiStatus.Experimental
 	public HLightDrop mathColorCurve(MathCurveFunction curve) {
 		return colorCurve(curve == null ? null : MathCurveFunction.cached(curve));
+	}
+
+	// --- logic light events: the three-tier API ---
+
+	/** Sets both the intensity and the color attenuation curve to one preset
+	 *  (convenience tier: {@code .presetCurve(LightCurve.SMOOTH_STEP)}). */
+	public HLightDrop presetCurve(LightCurve curve) {
+		this.intensityCurve = curve;
+		this.colorCurve = curve;
+		return this;
+	}
+
+	/** Alias of {@link #mathIntensityCurve(MathCurveFunction)} - a raw math
+	 *  function as the intensity curve (wrapped in a lookup table). */
+	public HLightDrop mathCurve(MathCurveFunction mathFunction) {
+		return mathIntensityCurve(mathFunction);
+	}
+
+	/** Tier 1: a vanilla status effect applied to the entity the moment it
+	 *  enters this light's field (duration in ticks, amplifier 0 = level I).
+	 *  Combinable with the other event callbacks. */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop addStatusEffectOnEnter(Holder<MobEffect> effect, int duration, int amplifier) {
+		this.evEnterEffect = effect;
+		this.evEnterEffectDuration = duration;
+		this.evEnterEffectAmplifier = amplifier;
+		return this;
+	}
+
+	/** Tier 2: fires once when an entity's cell enters this light's field
+	 *  (server main thread, entity only). */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop onEntityEnter(Consumer<Entity> action) {
+		this.evEnter = action;
+		return this;
+	}
+
+	/** Tier 2: fires while the entity stays inside the field, throttled to
+	 *  {@link #stayTickInterval(int)} ticks (default 20). The context carries
+	 *  the live 16-bit intensity and blended color at the entity's position -
+	 *  pair it with {@link SpectralUtils} for spectral conditions. */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop onEntityStay(BiConsumer<Entity, LightEventContext> action) {
+		this.evStay = action;
+		return this;
+	}
+
+	/** Tier 2: fires once when the entity's cell leaves the field. */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop onEntityExit(Consumer<Entity> action) {
+		this.evExit = action;
+		return this;
+	}
+
+	/** The stay-event throttle in ticks: events fire at most every
+	 *  {@code interval} ticks per entity per source (1 = every tick).
+	 *  Default 20 (once per second); clamped to >= 1. */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop stayTickInterval(int interval) {
+		this.evStayInterval = Math.max(1, interval);
+		return this;
+	}
+
+	/** The AABB scan radius around the source used by the event scanner
+	 *  (entities are only tested inside this box). 0 = automatic: derived
+	 *  from the emission, clamped to 4..48. */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop eventRadius(int radius) {
+		this.evScanRadius = radius;
+		return this;
+	}
+
+	/** Tier 3: the full lifecycle interface - fires alongside (not instead
+	 *  of) the simple lambdas and the enter effect. */
+	@org.jetbrains.annotations.ApiStatus.Experimental
+	public HLightDrop eventHandler(LightEventHandler handler) {
+		this.evHandler = handler;
+		return this;
 	}
 
 	ToIntFunction<BlockState> level() {
@@ -220,5 +320,16 @@ public final class HLightDrop {
 		}
 		return new HLightRegistry.Overrides(this.falloff, this.fringeCurve, this.tintStrength,
 				this.ambientFloor, this.nearestSourceRadius, this.intensityCurve, this.colorCurve);
+	}
+
+	/** The logic light event configuration of this drop (null when none). */
+	LightEvents events() {
+		if (this.evEnter == null && this.evStay == null && this.evExit == null
+				&& this.evHandler == null && this.evEnterEffect == null) {
+			return null;
+		}
+		return new LightEvents(this.evEnter, this.evStay, this.evExit, this.evHandler,
+				this.evEnterEffect, this.evEnterEffectDuration, this.evEnterEffectAmplifier,
+				this.evStayInterval, this.evScanRadius);
 	}
 }

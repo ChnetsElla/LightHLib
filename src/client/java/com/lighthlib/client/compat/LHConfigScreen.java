@@ -14,8 +14,8 @@ import net.minecraft.network.chat.Component;
 /**
  * Vanilla-style configuration screen for LightHLib (opened from ModMenu).
  *
- * <p>No scrolling list: the 11 config widgets are laid out directly on the
- * screen in two columns (5 + 6), with the label baked into each widget's
+ * <p>No scrolling list: the 12 config widgets are laid out directly on the
+ * screen in two columns (5 + 7), with the label baked into each widget's
  * message text, plus "保存并关闭" / "取消" buttons in the footer. Direct
  * widget placement keeps MC 26.3's extract-render pipeline (positioning and
  * hit-testing) working without a custom list container.</p>
@@ -35,6 +35,7 @@ public final class LHConfigScreen extends Screen {
 	double nirisExtensionCurve;
 	boolean takeOverVanillaLighting;
 	boolean enableColorBlending;
+	boolean useVanillaLightLogic;
 
 	public LHConfigScreen(Screen parent) {
 		super(Component.literal("LightHLib 配置"));
@@ -63,18 +64,20 @@ public final class LHConfigScreen extends Screen {
 		addRenderableWidget(col(leftX, topY + rowH * 4, "染色强度", sliderDouble("染色强度", 0.0, 2.0,
 				() -> tintStrength, v -> tintStrength = v)));
 
-		// right column (6 rows): the two color switches lead at the top
+		// right column (7 rows): the color and light-logic switches lead at the top
 		addRenderableWidget(col(rightX, topY, "彩色光照", toggle("彩色光照", enableColoredLight,
 				v -> enableColoredLight = v)));
 		addRenderableWidget(col(rightX, topY + rowH, "重叠混色", toggle("重叠混色",
 				enableColorBlending, v -> enableColorBlending = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 2, "启动日志", toggle("启动日志", logStartupInfo,
+		addRenderableWidget(col(rightX, topY + rowH * 2, "原版光逻辑", toggle("原版光逻辑",
+				useVanillaLightLogic, v -> useVanillaLightLogic = v)));
+		addRenderableWidget(col(rightX, topY + rowH * 3, "启动日志", toggle("启动日志", logStartupInfo,
 				v -> logStartupInfo = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 3, "环境光下限", sliderDouble("环境光下限", 0.05, 2.0,
+		addRenderableWidget(col(rightX, topY + rowH * 4, "环境光下限", sliderDouble("环境光下限", 0.05, 2.0,
 				() -> ambientFloor, v -> ambientFloor = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 4, "niris 扩展曲线", sliderDouble("niris 扩展曲线", 0.3, 2.0,
+		addRenderableWidget(col(rightX, topY + rowH * 5, "niris 扩展曲线", sliderDouble("niris 扩展曲线", 0.3, 2.0,
 				() -> nirisExtensionCurve, v -> nirisExtensionCurve = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 5,
+		addRenderableWidget(col(rightX, topY + rowH * 6,
 				HLightMath.NIRIS ? "接管原版光照" : "接管原版光照(仅niris)",
 				toggle(HLightMath.NIRIS ? "接管原版光照" : "接管原版光照(仅niris)",
 						takeOverVanillaLighting, v -> takeOverVanillaLighting = v)));

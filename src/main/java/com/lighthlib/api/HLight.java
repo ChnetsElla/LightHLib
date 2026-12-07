@@ -68,6 +68,7 @@ public final class HLight {
 	private final HLightRegistry.DynamicEmission dynamic;
 	private final int colorRgb;
 	private final HLightRegistry.Overrides overrides;
+	private final LightEvents events;
 
 	/**
 	 * @param key  the ID signature of this light
@@ -83,6 +84,7 @@ public final class HLight {
 		this.dynamic = drop.dynamic();
 		this.colorRgb = drop.color();
 		this.overrides = drop.overrides();
+		this.events = drop.events();
 		if (this.emission == null && this.dynamic == null
 				&& this.itemEmission == null && this.entityEmission == null) {
 			throw new IllegalArgumentException("HLight " + key.identifier()
@@ -122,6 +124,14 @@ public final class HLight {
 	 *  value falls back to the global LHCEConfig). */
 	public HLightRegistry.Overrides overrides() {
 		return this.overrides;
+	}
+
+	/** The logic light event configuration of this light (null when none:
+	 *  the light is skipped by the event scanner entirely). See
+	 *  {@code HLightDrop.onEntityEnter/onEntityStay/onEntityExit},
+	 *  {@code addStatusEffectOnEnter} and {@code eventHandler}. */
+	public LightEvents events() {
+		return this.events;
 	}
 
 	/** The full 16-bit emission at a position (0 when nothing applies). */

@@ -17,6 +17,7 @@ import java.util.Arrays;
  *         new CurvePoint(1.0f, 0.0f));  // dead at the outermost cell
  * }</pre>
  */
+@org.jetbrains.annotations.ApiStatus.Experimental
 public record CurvePoint(float distance, float intensity) {
 
 	public CurvePoint {

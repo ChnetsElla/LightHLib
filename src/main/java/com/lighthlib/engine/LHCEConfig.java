@@ -101,7 +101,50 @@ public final class LHCEConfig {
 	 *  {@code /hl reload} or {@code LightHLib.HLibAccessToOriginalContent}. */
 	public boolean takeOverVanillaLighting = false;
 
+	/** Whether HLib light MIMICS vanilla light logic (true, the default):
+	 *  the 16-bit field participates in every vanilla gameplay system that
+	 *  reads block light - bright enough HLib light blocks monster spawning,
+	 *  melts snow/ice and grows crops at the vanilla thresholds, at any
+	 *  level (0..65535, mapped onto the vanilla nibble scale). When false,
+	 *  HLib light applies NO vanilla light logic: gameplay reads stay pure
+	 *  vanilla and mods define their own light logic via the LightEvent
+	 *  system. Rendering is never affected by this switch (the 16-bit
+	 *  channel always renders). Toggleable at runtime via the ModMenu
+	 *  screen, {@code LightHLib.vanillaLightLogic} or {@code /hl reload}. */
+	public boolean useVanillaLightLogic = true;
+
+	/** A field-by-field copy of this config, ready for single-entry mutation
+	 *  and {@link #applyAndSave} - the safe base for the setter-style public
+	 *  APIs (they must never drop fields they do not touch). */
+	public LHCEConfig copy() {
+		LHCEConfig c = new LHCEConfig();
+		c.nodeBudgetPerTick = this.nodeBudgetPerTick;
+		c.falloffPerBlock = this.falloffPerBlock;
+		c.fringeCurve = this.fringeCurve;
+		c.enableColoredLight = this.enableColoredLight;
+		c.logStartupInfo = this.logStartupInfo;
+		c.nearestSourceRadius = this.nearestSourceRadius;
+		c.ambientFloor = this.ambientFloor;
+		c.tintStrength = this.tintStrength;
+		c.nirisExtensionCurve = this.nirisExtensionCurve;
+		c.takeOverVanillaLighting = this.takeOverVanillaLighting;
+		c.enableColorBlending = this.enableColorBlending;
+		c.useVanillaLightLogic = this.useVanillaLightLogic;
+		return c;
+	}
+
 	private static volatile LHCEConfig instance;
+
+	/** Count of config loads/applies since process start - the {@code /hl status}
+	 *  config version (bumped by applyAndSave and reload). */
+	private static final java.util.concurrent.atomic.AtomicLong APPLIED =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	/** The config version for {@code /hl status}: how many times a config has
+	 *  been loaded or applied in this process. */
+	public static long appliedCount() {
+		return APPLIED.get();
+	}
 
 	public static LHCEConfig get() {
 		LHCEConfig local = instance;
@@ -157,6 +200,7 @@ public final class LHCEConfig {
 		} catch (IOException e) {
 			LightHLibEngineLog.LOGGER.warn("Could not write lighthlib.json", e);
 		}
+		APPLIED.incrementAndGet();
 		instance = fresh;
 		return "nodeBudget=" + fresh.nodeBudgetPerTick + ", falloff=" + fresh.falloffPerBlock
 				+ ", fringeCurve=" + fresh.fringeCurve + ", nearestSourceRadius=" + fresh.nearestSourceRadius
@@ -164,7 +208,8 @@ public final class LHCEConfig {
 				+ ", nirisExtensionCurve=" + fresh.nirisExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
 				+ ", colorBlending=" + fresh.enableColorBlending
-				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting;
+				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting
+				+ ", vanillaLightLogic=" + fresh.useVanillaLightLogic;
 	}
 
 	private void sanitize() {
@@ -182,6 +227,7 @@ public final class LHCEConfig {
 	 *  for feedback. Used by {@code /hl reload}. */
 	public static String reload() {
 		LHCEConfig fresh = load();
+		APPLIED.incrementAndGet();
 		instance = fresh;
 		return "nodeBudget=" + fresh.nodeBudgetPerTick + ", falloff=" + fresh.falloffPerBlock
 				+ ", fringeCurve=" + fresh.fringeCurve + ", nearestSourceRadius=" + fresh.nearestSourceRadius
@@ -189,6 +235,7 @@ public final class LHCEConfig {
 				+ ", nirisExtensionCurve=" + fresh.nirisExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
 				+ ", colorBlending=" + fresh.enableColorBlending
-				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting;
+				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting
+				+ ", vanillaLightLogic=" + fresh.useVanillaLightLogic;
 	}
 }
