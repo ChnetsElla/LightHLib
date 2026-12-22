@@ -1,3 +1,5 @@
 {
-	"block.lighthlib.hl_test_block": "LightHLib Test Block"
+	"block.lighthlib.hl_test_block": "LightHLib Test Block",
+	"item.lighthlib.hl_mobile_light_item": "LightHLib Mobile Light (Test Item)",
+	"item.lighthlib.hl_mobile_light_item.tip": "Carries a level-20 orange light. Right-click: cycle intensity (20 → 200 → 1000 → 65535 → off → 20). Shift+Right-click: cycle color"
 }

@@ -1,0 +1,6 @@
+{
+	"parent": "minecraft:item/generated",
+	"textures": {
+		"layer0": "lighthlib:item/hl_mobile_light_item"
+	}
+}

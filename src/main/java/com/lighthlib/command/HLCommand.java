@@ -336,14 +336,15 @@ public final class HLCommand {
 		Level level = player.level();
 		LHCEngine server = LightHLib.LHCE(level);
 		StringBuilder text = new StringBuilder(String.format(
-				"[status] server: spawnListener=%s lit=%d sources=%d secondary=%d pending=%d dirty=%d xthread=%d settle=%s",
+				"[status] server: spawnListener=%s lit=%d sources=%d secondary=%d pending=%d dirty=%d xthread=%d settle=%s mobileNet=%d",
 				com.lighthlib.impl.LightHLibImpl.isLightEngineBound(level) ? "bound" : "UNBOUND",
 				server.fieldSize(), server.sourceCount(), server.secondaryColorCount(),
 				server.pendingCount(), server.dirtySectionCount(), server.crossThreadCheckCount(),
-				server.settleState()));
+				server.settleState(),
+				com.lighthlib.network.MobileLightSync.lastBroadcastCount((ServerLevel) level)));
 		Level clientLevel = LHCEngine.clientLevel();
 		if (clientLevel != null) {
-			LHCEngine client = LHCEngine.forLevel(clientLevel);
+			LHCEngine client = com.lighthlib.impl.LightHLibImpl.existingEngine(clientLevel);
 			text.append(String.format(
 					" | client: renderListener=%s (light-engine unbound by design) lit=%d sources=%d secondary=%d pending=%d dirty=%d settle=%s",
 					client.hasUpdateListener() ? "bound" : "none",
@@ -378,7 +379,7 @@ public final class HLCommand {
 		// issue lives in the engine data or in the render path
 		Level clientLevel = LHCEngine.clientLevel();
 		if (clientLevel != null) {
-			LHCEngine clientEngine = LHCEngine.forLevel(clientLevel);
+			LHCEngine clientEngine = com.lighthlib.impl.LightHLibImpl.existingEngine(clientLevel);
 			text.append(String.format(" | client: h=%d, color=%s, effective=%s",
 					clientEngine.getHLight(pos),
 					HLightMath.formatHexColor(clientEngine.getColor(pos)),

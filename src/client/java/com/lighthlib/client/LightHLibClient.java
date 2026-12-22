@@ -41,13 +41,24 @@ public class LightHLibClient implements ClientModInitializer {
 		ClientTickEvents.END_LEVEL_TICK.register(level -> {
 			LHCEngine engine = LightHLibImpl.engine(level);
 			engine.setUpdateListener(LightHLibClient::markSectionsDirty);
-			// mobile (entity/item) lights: resolve before the engine tick so
+			// mobile (entity/item) lights: while the server's authoritative
+			// network sync is flowing, the client applies network values only
+			// (MobileLightSyncClient) - one authority, the server's complete
+			// entity view. Otherwise resolve locally before the engine tick so
 			// their waves drain in the very same tick; the local player is
 			// passed explicitly in case the render list omits it
-			LightHLibImpl.syncMobileSources(level, level.entitiesForRendering(),
-					minecraft.player);
+			if (!com.lighthlib.client.network.MobileLightSyncClient.isNetworkSyncActive()) {
+				LightHLibImpl.syncMobileSources(level, level.entitiesForRendering(),
+						minecraft.player);
+			}
+			// runtime property control (turnOff/turnOn/setHLight*): re-check
+			// this level's sources bound to lights changed since the last tick
+			com.lighthlib.engine.RuntimeLightState.flushClient(engine);
 			engine.tick();
 		});
+
+		// mobile-light network sync: apply the server's authoritative set
+		com.lighthlib.client.network.MobileLightSyncClient.initialize();
 
 		// engine-side and render-side config changes (/hl reload, ModMenu) get
 		// an immediate remesh instead of "press F3+A yourself"

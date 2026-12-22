@@ -214,7 +214,10 @@ public final class LHCEConfig {
 
 	private void sanitize() {
 		this.nodeBudgetPerTick = Math.clamp(this.nodeBudgetPerTick, 1024, 1 << 22);
-		this.falloffPerBlock = Math.clamp(this.falloffPerBlock, 1, 4096);
+		// the queue-entry bitfield carries falloff in 3 bits: 1..7 is the real
+		// engine ceiling (json hand-edits beyond it saturate here, matching
+		// LightInit's documented clamp instead of silently saturating at 4096)
+		this.falloffPerBlock = Math.clamp(this.falloffPerBlock, 1, 7);
 		this.fringeCurve = Math.clamp(this.fringeCurve, 1.0, 2.0);
 		this.nearestSourceRadius = Math.clamp(this.nearestSourceRadius, 16, 1024);
 		this.ambientFloor = Math.clamp(this.ambientFloor, 0.05, 2.0);

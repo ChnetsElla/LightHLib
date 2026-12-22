@@ -1,3 +1,5 @@
 {
-	"block.lighthlib.hl_test_block": "LightHLib 测试方块"
+	"block.lighthlib.hl_test_block": "LightHLib 测试方块",
+	"item.lighthlib.hl_mobile_light_item": "LightHLib 移动光测试物品",
+	"item.lighthlib.hl_mobile_light_item.tip": "默认 20 级橙光随身；右键调档（20→200→1000→65535→关→20），Shift+右键换色"
 }

@@ -277,6 +277,10 @@ public final class LHCEngine {
 			com.lighthlib.api.MathCurveFunction colorCurve, int centerByte, double distanceRatio) {
 	}
 
+	/** One-shot guard for the intensity-curve intern saturation warning. */
+	private static final java.util.concurrent.atomic.AtomicBoolean curveInternWarn =
+			new java.util.concurrent.atomic.AtomicBoolean();
+
 	/** Interns a curve in {@link #intensityCurveTable} (small: per distinct
 	 *  override object, written on the level thread only). Indexes above 126
 	 *  clamp to 126 - the 7-bit entry slot holds at most 127 distinct curves
@@ -287,7 +291,16 @@ public final class LHCEngine {
 			this.intensityCurveTable.add(curve);
 			idx = this.intensityCurveTable.size() - 1;
 		}
-		return Math.min(idx, 0x7E);
+		if (idx > 0x7E) {
+			// saturating at the sentinel-reserved cap: every curve beyond the
+			// 126th silently shares the last slot - say it once, then carry on
+			if (curveInternWarn.compareAndSet(false, true)) {
+				com.lighthlib.LightHLib.LOGGER.warn(
+						"more than 126 distinct intensity curves bound; extras share the last intern slot");
+			}
+			idx = 0x7E;
+		}
+		return idx;
 	}
 
 	/** Interns a curve in {@link #colorCurveTable} (see {@link #internIntensity};
@@ -302,14 +315,27 @@ public final class LHCEngine {
 	}
 
 	/** Per-position source color overrides (e.g. the test block's /hl command),
-	 *  keyed by packed pos; -1 = none. Same threading as the level itself. */
+	 *  keyed by packed pos; -1 = none. Synchronized wrapper (like {@link #levels}):
+	 *  the render/mesh worker threads sample {@link #effectiveColor}, which reads
+	 *  this map, while the level thread writes it. */
 	private final it.unimi.dsi.fastutil.longs.Long2IntMap sourceColorOverrides =
 			createSourceColorOverrides();
 	/** Per-position per-source config overrides (falloff is consumed during
 	 *  propagation, the rest by render hooks): 0 = none (global values).
-	 *  Keyed by packed pos, same threading as sourceColorOverrides. */
-	private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<HLightRegistry.Overrides> sourceOverrideCells =
-			new Long2ObjectOpenHashMap<>();
+	 *  Keyed by packed pos, synchronized wrapper like sourceColorOverrides:
+	 *  render workers read the effective* accessors while the level thread
+	 *  writes on source apply/move/remove. */
+	private final it.unimi.dsi.fastutil.longs.Long2ObjectMap<HLightRegistry.Overrides> sourceOverrideCells =
+			it.unimi.dsi.fastutil.longs.Long2ObjectMaps.synchronize(
+					new Long2ObjectOpenHashMap<>());
+	/** Position-level runtime switch: 1 = the source cell is forced off
+	 *  (LightHLib.setSourceEnabled). Synchronized map-as-set: writable from
+	 *  any thread, consumed by the engine thread's effectiveEmission. */
+	private final Long2IntMap disabledSourceCells = createRuntimeCellMap(0);
+	/** Position-level runtime intensity override (-1 = none: the definition-
+	 *  level HLight override, then the declared functions apply).
+	 *  LightHLib.setSourceIntensity / clearSourceIntensity. */
+	private final Long2IntMap cellIntensityOverrides = createRuntimeCellMap(-1);
 	/** Per-section color version: bumped whenever a cell's color-affecting
 	 *  state changes. The {@link #effectiveColor} fallback memo validates
 	 *  against the version of the sampled position's own section - a memo
@@ -432,7 +458,20 @@ public final class LHCEngine {
 		it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap map =
 				new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(32);
 		map.defaultReturnValue(-1);
-		return map;
+		// synchronized wrapper (same policy as levels): render/mesh worker
+		// threads read this map through the effectiveColor resolution while
+		// the level thread writes overrides
+		return it.unimi.dsi.fastutil.longs.Long2IntMaps.synchronize(map);
+	}
+
+	/** Synchronized per-position runtime-control map (enabled switch /
+	 *  intensity override): writable from any thread via the facade, consumed
+	 *  by the engine thread. */
+	private static Long2IntMap createRuntimeCellMap(int defaultReturnValue) {
+		it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap map =
+				new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(16);
+		map.defaultReturnValue(defaultReturnValue);
+		return it.unimi.dsi.fastutil.longs.Long2IntMaps.synchronize(map);
 	}
 
 	/** The nearest registered HLib source within {@code maxRadius} blocks of a
@@ -588,6 +627,63 @@ public final class LHCEngine {
 		if (this.sourceColorOverrides.remove(pos.asLong()) != -1) {
 			this.bumpSectionColorVersion(pos.asLong());
 		}
+	}
+
+	// --- position-level runtime control (LightHLib facade entry points) ----
+
+	/**
+	 * Position-level runtime switch of one source cell: {@code false} forces
+	 * the cell's effective emission to 0 (a collapse wave drains its field),
+	 * {@code true} restores the definition-level state. Independent of the
+	 * bound {@link com.lighthlib.api.HLight}'s own {@code turnOffHLight()}:
+	 * the stricter of the two wins. Reflood is requested cross-thread-safe,
+	 * so any thread may call; the change applies on the engine's next tick.
+	 */
+	public void setSourceEnabled(BlockPos pos, boolean enabled) {
+		if (enabled) {
+			if (this.disabledSourceCells.remove(pos.asLong()) != 0) {
+				requestReflood(pos);
+			}
+		} else if (this.disabledSourceCells.put(pos.asLong(), 1) == 0) {
+			requestReflood(pos);
+		}
+	}
+
+	/**
+	 * Position-level runtime intensity override of one source cell (16-bit,
+	 * clamped): while set, the cell emits exactly this level, ahead of the
+	 * bound HLight's own runtime override and the declared functions.
+	 * {@code clearSourceIntensity} reverts to the definition-level state.
+	 */
+	public void setSourceIntensity(BlockPos pos, int level) {
+		this.cellIntensityOverrides.put(pos.asLong(),
+				Math.clamp(level, 0, com.lighthlib.api.HLightMath.MAX_HLIGHT));
+		requestReflood(pos);
+	}
+
+	/** Clears the position-level intensity override of a source cell. */
+	public void clearSourceIntensity(BlockPos pos) {
+		if (this.cellIntensityOverrides.remove(pos.asLong()) != -1) {
+			requestReflood(pos);
+		}
+	}
+
+	/**
+	 * The effective emission of a source cell: the position-level runtime
+	 * control first (forced off, then the position-level intensity override),
+	 * then {@link HLightRegistry#emissionAt} (the bound HLight's runtime
+	 * control, then the declared functions). Every emission consumer of the
+	 * engine routes through here.
+	 */
+	private int effectiveEmission(long pos, BlockState state) {
+		if (this.disabledSourceCells.get(pos) != 0) {
+			return 0;
+		}
+		int cellOverride = this.cellIntensityOverrides.get(pos);
+		if (cellOverride >= 0) {
+			return cellOverride;
+		}
+		return HLightRegistry.emissionAt(this.level, this.scratch.set(pos), state);
 	}
 
 	/** Bumps the color version of the cell's section (see
@@ -764,7 +860,31 @@ public final class LHCEngine {
 		if (provenance != HLightMath.WHITE_RGB) {
 			return provenance;
 		}
+		// white provenance: the nearest source may be a MOBILE cell, whose
+		// color lives in mobileSources bookkeeping, not in the block registry
+		// (the registry lookup would return WHITE and the field rendered
+		// colorless after any repaint lost the provenance color)
+		if (registry == HLightMath.WHITE_RGB && override == -1) {
+			int mobileColor = mobileColorAt(srcPacked);
+			if (mobileColor != HLightMath.WHITE_RGB) {
+				return mobileColor;
+			}
+		}
 		return override != -1 ? override : registry;
+	}
+
+	/** The provenance color of the mobile source standing at {@code packed},
+	 *  or WHITE when no mobile source occupies it. Mobile sources are few -
+	 *  a linear scan is fine (this runs only on white-provenance cells). */
+	private int mobileColorAt(long packed) {
+		for (it.unimi.dsi.fastutil.objects.ObjectIterator<
+				it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object>> it =
+				this.mobileSources.object2LongEntrySet().iterator(); it.hasNext(); ) {
+			if (it.next().getLongValue() == packed) {
+				return this.colors.get(packed);
+			}
+		}
+		return HLightMath.WHITE_RGB;
 	}
 
 	/** The source color of a position: the per-position override, else the
@@ -871,7 +991,9 @@ public final class LHCEngine {
 	private boolean hasOtherClaimant(long packedPos, Object key) {
 		for (it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object> e
 				: this.mobileSources.object2LongEntrySet()) {
-			if (e.getKey() != key && e.getLongValue() == packedPos) {
+			// semantic identity (UUID.equals), not reference equality: the
+			// sync may hand us a fresh object for the same logical key
+			if (!java.util.Objects.equals(e.getKey(), key) && e.getLongValue() == packedPos) {
 				return true;
 			}
 		}
@@ -896,8 +1018,13 @@ public final class LHCEngine {
 			HLightRegistry.Overrides overrides) {
 		long packed = pos == null ? 0 : pos.asLong();
 		long prev = this.mobileSources.getLong(key);
-		if (prev == packed && packed != 0 && this.levels.get(packed) == emission) {
-			return; // unchanged source: zero per-tick churn while stationary
+		// unchanged source: zero per-tick churn while stationary. The full
+		// payload must match, not just emission - a runtime color/override
+		// change (same cell, same level) must still re-emit its wave
+		if (prev == packed && packed != 0 && this.levels.get(packed) == emission
+				&& this.colors.get(packed) == (color & 0xFFFFFF)
+				&& java.util.Objects.equals(this.sourceOverrideCells.get(packed), overrides)) {
+			return;
 		}
 		// moved away (or removed): collapse the old cell unless a co-located
 		// mobile source still claims it
@@ -906,6 +1033,13 @@ public final class LHCEngine {
 		}
 		if (emission <= 0 || packed == 0) {
 			this.mobileSources.remove(key);
+			// a removal at the entity's current position (packed == prev, the
+			// common "extinguish in place" path) must collapse the standing
+			// cell now - leaving it lit lets other claimants or the next
+			// tick's block writes see a ghost source
+			if (prev != 0 && prev == packed && !hasOtherClaimant(prev, key)) {
+				dropMobileCell(prev);
+			}
 			return;
 		}
 		this.mobileSources.put(key, packed);
@@ -935,7 +1069,18 @@ public final class LHCEngine {
 			}
 			intensity = overrides.intensityCurve();
 			colorCurve = overrides.colorCurve();
+		} else {
+			// taking over a co-located cell with no overrides of our own: the
+			// previous tenant's override entry must not survive us
+			this.sourceOverrideCells.remove(packed);
 		}
+		// index the mobile source cell so nearestSource finds it: without the
+		// index, resolveColor/effectiveColor of every cell in this field that
+		// lost its provenance color (decrease-collapse repaint) could never
+		// recover a source and fell back to WHITE - the "residual light has
+		// no color" symptom. Idempotent (set add); the old position's index
+		// is dropped by dropMobileCell under the co-tenant guard
+		addSource(packed);
 		setLevel(packed, emission);
 		this.colors.put(packed, color & 0xFFFFFF);
 		enqueueIncrease(packed, sourceEmissionEntry(emission, falloff, fringeCurve, intensity, colorCurve));
@@ -954,24 +1099,46 @@ public final class LHCEngine {
 			this.markSectionDirty(packed);
 		}
 		this.sourceOverrideCells.remove(packed);
+		removeSourceIndex(packed);
 	}
+
+	/** Last game-time tick each mobile key was reported alive by the sync
+	 *  pass. Drives the culling grace window: entities that merely dropped
+	 *  out of {@code entitiesForRendering()} (frustum-culled) keep their light
+	 *  for a short window instead of flickering; genuinely despawned or
+	 *  unloaded entities fall out after the window. */
+	private final it.unimi.dsi.fastutil.objects.Object2LongMap<Object> mobileLastSeen =
+			new it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap<>();
+
+	/** Grace window (ticks) a mobile source survives being absent from the
+	 *  sync pass's alive set before it is collapsed. */
+	private static final long MOBILE_GRACE_TICKS = 60;
 
 	/** Forgets (and collapses) every mobile source the last sync pass did
 	 *  not report alive: despawned or unloaded entities leave no phantom
-	 *  light behind. Called by the sync once per tick. */
-	public void pruneMobileSources(java.util.Collection<Object> aliveKeys) {
+	 *  light behind. Called by the sync once per tick; {@code now} is the
+	 *  level's game time. */
+	public void pruneMobileSources(java.util.Collection<Object> aliveKeys, long now) {
 		if (this.mobileSources.isEmpty()) {
 			return;
+		}
+		for (Object key : aliveKeys) {
+			this.mobileLastSeen.put(key, now);
 		}
 		it.unimi.dsi.fastutil.objects.ObjectIterator<it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object>> it =
 				this.mobileSources.object2LongEntrySet().iterator();
 		while (it.hasNext()) {
 			it.unimi.dsi.fastutil.objects.Object2LongMap.Entry<Object> e = it.next();
 			if (!aliveKeys.contains(e.getKey())) {
+				long lastSeen = this.mobileLastSeen.getLong(e.getKey());
+				if (lastSeen != 0 && now - lastSeen < MOBILE_GRACE_TICKS) {
+					continue; // culled from the render list this pass: keep the light
+				}
 				long packed = e.getLongValue();
 				if (!hasOtherClaimant(packed, e.getKey())) {
 					dropMobileCell(packed);
 				}
+				this.mobileLastSeen.remove(e.getKey());
 				it.remove();
 			}
 		}
@@ -1028,6 +1195,29 @@ public final class LHCEngine {
 			this.secondaryColors.remove(pos);
 			this.cellCurves.remove(pos);
 			this.sourceOverrideCells.remove(pos);
+		}
+		// per-position color overrides are not field-indexed (they exist
+		// without a lit cell): sweep them by chunk bounds so an unloaded
+		// position never leaves a stale override for a later block there
+		sweepChunkEntries(this.sourceColorOverrides, chunkPacked);
+		// position-level runtime control (enabled switch / intensity
+		// override) is likewise per-position: same unload sweep
+		sweepChunkEntries(this.disabledSourceCells, chunkPacked);
+		sweepChunkEntries(this.cellIntensityOverrides, chunkPacked);
+	}
+
+	/** Removes every entry of a per-position runtime map whose key lies in the
+	 *  given chunk (chunk unload hygiene). */
+	private static void sweepChunkEntries(Long2IntMap map, long chunkPacked) {
+		if (map.isEmpty()) {
+			return;
+		}
+		LongIterator oi = map.keySet().longIterator();
+		while (oi.hasNext()) {
+			long pos = oi.nextLong();
+			if (chunkKey(pos) == chunkPacked) {
+				oi.remove();
+			}
 		}
 	}
 
@@ -1196,7 +1386,7 @@ public final class LHCEngine {
 			return;
 		}
 		BlockState state = this.level.getBlockState(this.scratch.set(pos));
-		int emission = HLightRegistry.emissionAt(this.level, this.scratch, state);
+		int emission = effectiveEmission(pos, state);
 		int stored = this.levels.get(pos);
 
 		if (emission < stored) {
@@ -1464,7 +1654,7 @@ public final class LHCEngine {
 			if (nStored <= fromLevel - 1) {
 				// neighbor was lit by me: remove and cascade
 				BlockState nState = this.level.getBlockState(this.scratch.set(n));
-				int emission = HLightRegistry.emissionAt(this.level, this.scratch, nState);
+				int emission = effectiveEmission(n, nState);
 				setLevel(n, 0);
 				this.colors.remove(n);
 				if (emission < nStored) {
@@ -1569,7 +1759,7 @@ public final class LHCEngine {
 					if (HLightRegistry.entry(state.getBlock()) == null) {
 						continue;
 					}
-					int emission = HLightRegistry.emissionAt(this.level, pos, state);
+					int emission = effectiveEmission(pos.asLong(), state);
 					if (emission > 0) {
 						this.nodesToCheck.add(pos.asLong());
 					}
@@ -1699,6 +1889,19 @@ public final class LHCEngine {
 			this.sourcesByChunk.put(chunk, set);
 		}
 		set.add(pos);
+	}
+
+	/** Index-only removal for mobile cells: unregisters the position from
+	 *  nearestSource without touching block-source bookkeeping. */
+	private void removeSourceIndex(long pos) {
+		long chunk = chunkKey(pos);
+		LongOpenHashSet set = this.sourcesByChunk.get(chunk);
+		if (set != null) {
+			set.remove(pos);
+			if (set.isEmpty()) {
+				this.sourcesByChunk.remove(chunk);
+			}
+		}
 	}
 
 	private void removeSource(long pos) {

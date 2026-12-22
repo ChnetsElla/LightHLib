@@ -70,6 +70,13 @@ public final class HLight {
 	private final HLightRegistry.Overrides overrides;
 	private final LightEvents events;
 
+	// --- runtime property control (volatile: any thread may set; every
+	// emission/color consumer reads them with the priority
+	// switch > intensity override > declared function) ---
+	private volatile boolean enabled = true;
+	private volatile int intensityOverride = -1;
+	private volatile int colorOverride = -1;
+
 	/**
 	 * @param key  the ID signature of this light
 	 * @param drop the configured builder (a block level or dynamic source, or
@@ -134,8 +141,14 @@ public final class HLight {
 		return this.events;
 	}
 
-	/** The full 16-bit emission at a position (0 when nothing applies). */
+	/** The full 16-bit emission at a position (0 when nothing applies).
+	 *  Runtime property control applies: {@code turnOffHLight} forces 0 and
+	 *  {@code setHLightIntensity} replaces the declared function while set. */
 	public int emissionAt(Level level, BlockPos pos, BlockState state) {
+		int override = runtimeEmission();
+		if (override >= 0) {
+			return override;
+		}
 		if (this.dynamic != null) {
 			return HLightMath.clampHLight(this.dynamic.emission(level, pos, state));
 		}
@@ -144,22 +157,144 @@ public final class HLight {
 
 	/** The vanilla-compatible 0..15 emission of a state; used for the
 	 *  automatic {@code Properties#lightLevel} fallback of
-	 *  {@code setHLightEntity}. */
+	 *  {@code setHLightEntity}. A pure dynamic source (no state function)
+	 *  falls back to full vanilla brightness 15: it emits through its own
+	 *  channel, and the vanilla layer should not read it as dark. */
 	public int stateEmission(BlockState state) {
-		return this.emission == null ? 0
-				: Math.min(15, HLightMath.clampHLight(this.emission.applyAsInt(state)));
+		if (this.emission != null) {
+			return Math.min(15, HLightMath.clampHLight(this.emission.applyAsInt(state)));
+		}
+		return this.dynamic != null ? 15 : 0;
 	}
 
 	/** The full 16-bit mobile emission of an item stack (0 when this light
-	 *  defines no item level). */
+	 *  defines no item level). Runtime property control applies. */
 	public int itemEmissionAt(ItemStack stack) {
+		int override = runtimeEmission();
+		if (override >= 0) {
+			return override;
+		}
 		return this.itemEmission == null ? 0 : HLightMath.clampHLight(this.itemEmission.applyAsInt(stack));
 	}
 
 	/** The full 16-bit mobile emission of an entity instance (0 when this
-	 *  light defines no entity level). */
+	 *  light defines no entity level). Runtime property control applies. */
 	public int entityEmissionAt(Entity entity) {
+		int override = runtimeEmission();
+		if (override >= 0) {
+			return override;
+		}
 		return this.entityEmission == null ? 0 : HLightMath.clampHLight(this.entityEmission.applyAsInt(entity));
+	}
+
+	// --- runtime property control ----------------------------------------------
+
+	/**
+	 * Turns this light off everywhere it is bound: the effective emission of
+	 * every bound source (block, item and entity) becomes 0 on the next
+	 * propagation pass. The intensity/color overrides are <b>kept</b> (they
+	 * are still observable via {@link #hLightIntensityOverride()} /
+	 * {@link #hLightColorOverride()}); the next {@link #turnOnHLight()}
+	 * clears them.
+	 */
+	public HLight turnOffHLight() {
+		this.enabled = false;
+		com.lighthlib.engine.RuntimeLightState.markChanged(this, true, false);
+		return this;
+	}
+
+	/**
+	 * Turns this light back on <b>and resets it</b>: clears the intensity and
+	 * color overrides, returning every bound source to its declared function
+	 * and color ("extinguished -> re-lit = back to initial"). Because of the
+	 * reset, always call <i>before</i> {@link #setHLightIntensity} /
+	 * {@link #setHLightColor} in a chain ({@code turnOn -> set}); a
+	 * {@code set -> turnOn} chain silently discards the sets.
+	 */
+	public HLight turnOnHLight() {
+		this.enabled = true;
+		this.intensityOverride = -1;
+		this.colorOverride = -1;
+		com.lighthlib.engine.RuntimeLightState.markChanged(this, true, true);
+		return this;
+	}
+
+	/** Whether this light is currently on ({@code turnOffHLight} sets false). */
+	public boolean isHLightOn() {
+		return this.enabled;
+	}
+
+	/**
+	 * Sets the runtime intensity override (16-bit level 0..65535, values
+	 * clamped): every bound source emits exactly this level while set, and
+	 * the declared emission functions are not evaluated. Effective from the
+	 * next propagation pass.
+	 */
+	public HLight setHLightIntensity(int level) {
+		this.intensityOverride = Math.clamp(level, 0, HLightMath.MAX_HLIGHT);
+		com.lighthlib.engine.RuntimeLightState.markChanged(this, true, false);
+		return this;
+	}
+
+	/** Clears only the intensity override (back to the declared function);
+	 *  does not touch {@code enabled} or the color override. */
+	public HLight clearHLightIntensity() {
+		this.intensityOverride = -1;
+		com.lighthlib.engine.RuntimeLightState.markChanged(this, true, false);
+		return this;
+	}
+
+	/** The runtime intensity override, or -1 when none is set. */
+	public int hLightIntensityOverride() {
+		return this.intensityOverride;
+	}
+
+	/** Sets the runtime color override (packed {@code 0xRRGGBB}): every bound
+	 *  source's field repaints with this color from the next propagation
+	 *  pass (a provenance reflood is triggered). */
+	public HLight setHLightColor(int rgb) {
+		this.colorOverride = rgb & 0xFFFFFF;
+		com.lighthlib.engine.RuntimeLightState.markChanged(this, false, true);
+		return this;
+	}
+
+	/** Sets the runtime color override, component form (0..255 each). */
+	public HLight setHLightColor(int r, int g, int b) {
+		return setHLightColor(HLightMath.rgb(r, g, b));
+	}
+
+	/** Sets the runtime color override, {@code "#RRGGBB"} or {@code "RRGGBB"}
+	 *  hexadecimal form. */
+	public HLight setHLightColor(String hex) {
+		return setHLightColor(HLightMath.parseHexColor(hex));
+	}
+
+	/** Clears only the color override (back to the declared color); does not
+	 *  touch {@code enabled} or the intensity override. */
+	public HLight clearHLightColor() {
+		this.colorOverride = -1;
+		com.lighthlib.engine.RuntimeLightState.markChanged(this, false, true);
+		return this;
+	}
+
+	/** The runtime color override, or -1 when none is set. */
+	public int hLightColorOverride() {
+		return this.colorOverride;
+	}
+
+	/** The runtime emission override, or -1 when the declared function
+	 *  applies ({@code enabled=false} evaluates to 0). */
+	int runtimeEmission() {
+		if (!this.enabled) {
+			return 0;
+		}
+		return this.intensityOverride;
+	}
+
+	/** The effective color with the runtime override applied: the override
+	 *  when set, else the declared color. */
+	int effectiveRuntimeColor() {
+		return this.colorOverride >= 0 ? this.colorOverride : this.colorRgb;
 	}
 
 	// package-private accessors for the registry binding

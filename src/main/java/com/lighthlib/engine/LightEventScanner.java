@@ -154,7 +154,18 @@ public final class LightEventScanner {
 	private static boolean isDominantSource(LHCEngine engine, BlockPos entityPos,
 			long srcPacked, int radius) {
 		BlockPos nearest = engine.nearestSource(entityPos, radius);
-		return nearest != null && nearest.asLong() == srcPacked;
+		if (nearest == null || nearest.asLong() != srcPacked) {
+			return false;
+		}
+		// provenance check: the geometrically nearest source must also be the
+		// one whose flood actually paints the entity's cell - with differently
+		// colored sources sharing the area, the geometric winner may never
+		// reach the entity while a sibling's field does, and a mismatched
+		// color means this light is NOT what the entity stands in. Same-color
+		// sources fall back to pure geometry: visually identical light, so
+		// the nearest is as good a dominant as any.
+		return engine.effectiveColor(entityPos) == engine.effectiveColor(
+				BlockPos.of(srcPacked));
 	}
 
 	private static LightEventContext contextOf(LHCEngine engine, ServerLevel level,

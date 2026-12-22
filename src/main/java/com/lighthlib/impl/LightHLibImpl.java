@@ -54,6 +54,13 @@ public final class LightHLibImpl {
 		return BY_LIGHT_ENGINE.get(lightEngine);
 	}
 
+	/** The level's engine if already created - never creates, so it is safe
+	 *  to call from foreign threads (e.g. the server command thread reading
+	 *  client engine diagnostics in {@code /hl query} / {@code /hl status}). */
+	public static LHCEngine existingEngine(Level level) {
+		return level == null ? null : ENGINES.get(level);
+	}
+
 	/** {@code /hl status} diagnostics: whether the level's light engine is
 	 *  registered in the (server-only by design) gameplay binding map. */
 	public static boolean isLightEngineBound(Level level) {
@@ -123,6 +130,12 @@ public final class LightHLibImpl {
 			// Override-only staging onto an HLib block (bound during state init).
 			HLightRegistry.bindOverrides(block, pending.overrides());
 			HLightRegistry.clearPending();
+		} else {
+			// Unmatched staging (color/override-only onto a non-HLib block):
+			// consume it here instead of letting the ThreadLocal leak into the
+			// NEXT block constructed on this thread (the classic
+			// "previous line pollutes the next one" trap)
+			HLightRegistry.clearPending();
 		}
 	}
 
@@ -181,25 +194,36 @@ public final class LightHLibImpl {
 	 * level tick passes {@code ServerLevel#getAllEntities()}, the client
 	 * level tick passes {@code ClientLevel#entitiesForRendering()} plus the
 	 * local player).
+	 *
+	 * @param resolvedOut optional collector for the authoritative mobile set
+	 *                    (the server passes one to feed the network sync)
 	 */
 	public static void syncMobileSources(Level level, Iterable<net.minecraft.world.entity.Entity> entities,
-			net.minecraft.world.entity.Entity extraPlayer) {
+			net.minecraft.world.entity.Entity extraPlayer,
+			java.util.List<com.lighthlib.network.MobileLightSync.Entry> resolvedOut) {
 		if (!com.lighthlib.api.MobileLightRegistry.hasAnyBindings()) {
 			return; // nothing bound: the whole pass is a static emptiness check
 		}
 		LHCEngine engine = engine(level);
 		java.util.List<Object> alive = new java.util.ArrayList<>(16);
 		for (net.minecraft.world.entity.Entity entity : entities) {
-			applyMobileSource(engine, entity, alive);
+			applyMobileSource(engine, entity, alive, resolvedOut);
 		}
 		if (extraPlayer != null) {
-			applyMobileSource(engine, extraPlayer, alive);
+			applyMobileSource(engine, extraPlayer, alive, resolvedOut);
 		}
-		engine.pruneMobileSources(alive);
+		engine.pruneMobileSources(alive, level.getGameTime());
+	}
+
+	/** Local-resolution variant (no network collector). */
+	public static void syncMobileSources(Level level, Iterable<net.minecraft.world.entity.Entity> entities,
+			net.minecraft.world.entity.Entity extraPlayer) {
+		syncMobileSources(level, entities, extraPlayer, null);
 	}
 
 	private static void applyMobileSource(LHCEngine engine, net.minecraft.world.entity.Entity entity,
-			java.util.List<Object> alive) {
+			java.util.List<Object> alive,
+			java.util.List<com.lighthlib.network.MobileLightSync.Entry> resolvedOut) {
 		com.lighthlib.api.MobileLightRegistry.Resolved resolved =
 				com.lighthlib.api.MobileLightRegistry.resolve(entity);
 		if (resolved == null) {
@@ -209,5 +233,9 @@ public final class LightHLibImpl {
 		alive.add(key);
 		engine.setMobileSource(key, entity.blockPosition(), resolved.emission(), resolved.colorRgb(),
 				resolved.overrides());
+		if (resolvedOut != null) {
+			resolvedOut.add(new com.lighthlib.network.MobileLightSync.Entry(key,
+					entity.blockPosition().asLong(), resolved.emission(), resolved.colorRgb()));
+		}
 	}
 }

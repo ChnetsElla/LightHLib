@@ -4,11 +4,11 @@ plugins {
 }
 
 // Build flavors:
-//   gradlew build              -> lighthlib-fabric-bata-v1.0        (Sodium/Iris compatible)
-//   gradlew -Pniris build       -> lighthlib-fabric-bata-niris-v1.0  (HDR over-bright lightmap,
+//   gradlew build              -> lighthlib-fabric-beta-v1.4              (HDR over-bright lightmap,
 //                                 ships patched core shaders, declares breaks on Iris/Sodium)
-def niris = project.hasProperty('niris')
-version = niris ? 'fabric-beta-niris-v1.4' : version
+//   gradlew -Psodiris build     -> lighthlib-fabric-beta-sodium&iris-v1.4 (Sodium/Iris compatible)
+def niris = !project.hasProperty('sodiris')
+version = niris ? 'fabric-beta-v1.4' : 'fabric-beta-sodium&iris-v1.4'
 
 repositories {
 	// Add repositories to retrieve artifacts from in here.
@@ -35,6 +35,22 @@ loom {
 	}
 }
 
+// Exclude editor auto-copy dirs (e.g. Jupyter/IDE .ipynb_checkpoints) from compilation:
+// a duplicated public class in such a copy breaks compileJava with "class is public,
+// should be declared in a file named ..." + "duplicate class".
+sourceSets {
+	main {
+		java {
+			exclude '**/.ipynb_checkpoints/**'
+		}
+	}
+	client {
+		java {
+			exclude '**/.ipynb_checkpoints/**'
+		}
+	}
+}
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
@@ -53,7 +69,7 @@ dependencies {
 processResources {
 	def modVersion = project.version.toString()
 	def modVersionProp = project.findProperty('mod_version')?.toString() ?: modVersion
-	def nirisFlag = project.hasProperty('niris')
+	def nirisFlag = !project.hasProperty('sodiris')
 
 	def flavorMixins = nirisFlag
 			? '{ "config": "lighthlib.niris.mixins.json", "environment": "client" }'
@@ -81,14 +97,14 @@ processResources {
 }
 
 processClientResources {
-	if (project.hasProperty('niris')) {
-		// the niris build does not ship the Sodium compat mixin config
+	if (!project.hasProperty('sodiris')) {
+		// the HDR build does not ship the Sodium compat mixin config
 		exclude 'lighthlib.sodium.mixins.json'
 	}
 }
 
 jar {
-	if (project.hasProperty('niris')) {
+	if (!project.hasProperty('sodiris')) {
 		// ... nor the Sodium compat mixin class
 		exclude 'com/lighthlib/client/compat/mixin/**'
 	}
