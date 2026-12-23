@@ -8,7 +8,7 @@ plugins {
 //                                 ships patched core shaders, declares breaks on Iris/Sodium)
 //   gradlew -Psodiris build     -> lighthlib-fabric-beta-sodium&iris-v1.4 (Sodium/Iris compatible)
 def niris = !project.hasProperty('sodiris')
-version = niris ? 'fabric-alpha-v1.4' : 'fabric-alpha-sodium&iris-v1.4'
+version = niris ? 'fabric-alpha-v1.4.0.9' : 'fabric-alpha-sodium&iris-v1.4.0.9'
 
 repositories {
 	// Add repositories to retrieve artifacts from in here.
