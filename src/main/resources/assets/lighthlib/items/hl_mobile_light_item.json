@@ -1,0 +1,6 @@
+{
+	"model": {
+		"type": "minecraft:model",
+		"model": "lighthlib:item/hl_mobile_light_item"
+	}
+}

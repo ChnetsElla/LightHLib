@@ -140,8 +140,13 @@ public final class HLightRegistry {
 	private HLightRegistry() {
 	}
 
+	/** True when any block binding OR any mobile (entity/item) binding
+	 *  exists. This is the engine-wide gate: a mobile-only setup (no block
+	 *  sources at all) must still tick the engine, receive chunk unload
+	 *  hygiene and hook the light engine - otherwise mobile cells would
+	 *  never update and never be dropped from unloaded chunks. */
 	public static boolean hasAnyBindings() {
-		return !ENTRIES.isEmpty();
+		return !ENTRIES.isEmpty() || MobileLightRegistry.hasAnyBindings();
 	}
 
 	/** Fast lookup used by the light engine. */
@@ -289,7 +294,9 @@ public final class HLightRegistry {
 
 	/**
 	 * Computes the effective 16-bit emission at a position, taking positional
-	 * (dynamic) sources and the block state into account.
+	 * (dynamic) sources and the block state into account. Runtime property
+	 * control of the bound {@link HLight} applies first: {@code turnOffHLight}
+	 * forces 0 and {@code setHLightIntensity} replaces the declared functions.
 	 */
 	public static int emissionAt(Level level, BlockPos pos, BlockState state) {
 		if (ENTRIES.isEmpty()) {
@@ -299,19 +306,37 @@ public final class HLightRegistry {
 		if (entry == null) {
 			return 0;
 		}
+		HLight h = entry.hLight();
+		if (h != null) {
+			int override = h.runtimeEmission();
+			if (override >= 0) {
+				return override;
+			}
+		}
 		if (entry.dynamic() != null) {
 			return HLightMath.clampHLight(entry.dynamic().emission(level, pos, state));
 		}
 		return HLightMath.clampHLight(entry.emission().applyAsInt(state));
 	}
 
-	/** The registered color for a source block (used when the engine writes a source cell). */
+	/** The registered color for a source block (used when the engine writes a source cell):
+	 *  the bound {@link HLight}'s runtime color override when set, else the declared color. */
 	public static int sourceColor(BlockState state) {
 		if (ENTRIES.isEmpty()) {
 			return HLightMath.WHITE_RGB;
 		}
 		Entry entry = ENTRIES.get(state.getBlock());
-		return entry != null ? entry.colorRgb() : HLightMath.WHITE_RGB;
+		if (entry == null) {
+			return HLightMath.WHITE_RGB;
+		}
+		HLight h = entry.hLight();
+		if (h != null) {
+			int override = h.hLightColorOverride();
+			if (override >= 0) {
+				return override;
+			}
+		}
+		return entry.colorRgb();
 	}
 
 	/** The effective falloff for a source cell: the source's per-source

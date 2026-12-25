@@ -46,7 +46,7 @@ public final class LightInit {
 	private Integer nearestSourceRadius;
 	private Double ambientFloor;
 	private Double tintStrength;
-	private Double nirisExtensionCurve;
+	private Double hdrExtensionCurve;
 	private Boolean takeOverVanillaLighting;
 	private Boolean enableColorBlending;
 	private Boolean useVanillaLightLogic;
@@ -113,15 +113,15 @@ public final class LightInit {
 		return this;
 	}
 
-	/** Exponent of the niris HDR extension curve (0.3 .. 2.0, niris build
+	/** Exponent of the HDR extension curve (0.3 .. 2.0, HDR build
 	 *  only): smaller = small level changes become visible sooner. */
-	public LightInit setNirisExtensionCurve(double curve) {
-		this.nirisExtensionCurve = Math.clamp(curve, 0.3, 2.0);
+	public LightInit setHdrExtensionCurve(double curve) {
+		this.hdrExtensionCurve = Math.clamp(curve, 0.3, 2.0);
 		return this;
 	}
 
 	/** Whether HLib takes over the rendering of vanilla light content
-	 *  (niris build only; see the ModMenu toggle of the same name). */
+	 *  (HDR build only; see the ModMenu toggle of the same name). */
 	public LightInit setTakeOverVanillaLighting(boolean takeOver) {
 		this.takeOverVanillaLighting = takeOver;
 		return this;
@@ -180,8 +180,8 @@ public final class LightInit {
 		if (this.tintStrength != null) {
 			fresh.tintStrength = this.tintStrength;
 		}
-		if (this.nirisExtensionCurve != null) {
-			fresh.nirisExtensionCurve = this.nirisExtensionCurve;
+		if (this.hdrExtensionCurve != null) {
+			fresh.hdrExtensionCurve = this.hdrExtensionCurve;
 		}
 		if (this.takeOverVanillaLighting != null) {
 			fresh.takeOverVanillaLighting = this.takeOverVanillaLighting;

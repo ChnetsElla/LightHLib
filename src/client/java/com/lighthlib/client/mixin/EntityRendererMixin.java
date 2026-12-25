@@ -20,7 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * <p>This hook boosts the returned packed coordinates with LHCE's 16-bit field
  * value at the entity's light probe position (the same sub-texel byte the
  * terrain path uses), so entities render with the full HLib brightness -
- * including the over-bright extension in the niris build.</p>
+ * including the over-bright extension in the HDR build.</p>
  */
 @Mixin(EntityRenderer.class)
 public abstract class EntityRendererMixin {

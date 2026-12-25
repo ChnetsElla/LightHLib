@@ -1,6 +1,7 @@
 package com.lighthlib.client.render;
 
 import com.lighthlib.api.HLightMath;
+import com.lighthlib.api.HLightRegistry;
 import com.lighthlib.engine.LHCEngine;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.QuadInstance;
@@ -47,14 +48,34 @@ public final class RenderTintContext {
 	}
 
 	/**
-	 * True when the tessellated block itself emits vanilla light: the surface
-	 * of a vanilla (or third-party) light source keeps its own color inside
-	 * an LHCE field instead of being cross-tinted. Only the source's own
-	 * model is exempt - surfaces merely adjacent to it (the ground under a
-	 * torch) tint normally.
+	 * True when the tessellated block itself emits vanilla light WITHOUT an
+	 * HLib binding: the surface of a pure vanilla (or third-party) light
+	 * source keeps its own color inside an LHCE field instead of being
+	 * cross-tinted. Only the source's own model is exempt - surfaces merely
+	 * adjacent to it (the ground under a torch) tint normally.
+	 *
+	 * <p>A block WITH an HLib binding does not keep this exemption: its
+	 * vanilla emission is only the 0-15 fallback of its own HLib light, and
+	 * the bound source's own surface tints with the field color like any lit
+	 * surface (see {@link #isBoundSourceCell}).</p>
 	 */
 	private static boolean isVanillaLightSource(Level level, BlockPos pos) {
-		return level.getBlockState(pos).getLightEmission() > 0;
+		return level.getBlockState(pos).getLightEmission() > 0
+				&& !isBoundSourceCell(level, pos);
+	}
+
+	/**
+	 * True when the block at {@code pos} carries an HLib light binding
+	 * (emission/color/dynamic of any style - component, lightLevel-wired,
+	 * runtime or HLight-object): the cell is a bound source's own cell. There
+	 * the vanilla block-light byte is just the source's own 0-15 fallback (or
+	 * nothing at all), not an independent vanilla light, so the vanilla-
+	 * dominance gates below do not apply: the bound source's own surface, its
+	 * ambience particles and anything rendered in the cell tint with the LHCE
+	 * field color at full effect.
+	 */
+	private static boolean isBoundSourceCell(Level level, BlockPos pos) {
+		return HLightRegistry.entry(level.getBlockState(pos).getBlock()) != null;
 	}
 
 	/**
@@ -131,9 +152,13 @@ public final class RenderTintContext {
 			return;
 		}
 		int vanillaByte = realLevel.getBrightness(LightLayer.BLOCK, pos) << 4;
+		// on a bound source's own cell the vanilla byte is the source's own
+		// fallback, not an independent vanilla light: every vertex tints (the
+		// bound block's own surface is part of its light's reach)
+		boolean boundSourceCell = isBoundSourceCell(realLevel, pos);
 		for (int i = 0; i < 4; i++) {
 			int b = quad.lightmap(i) & 0xFF;
-			if (b > vanillaByte) {
+			if (b > vanillaByte || boundSourceCell) {
 				int tint = ambientMergeTint(color, b, pos, engine);
 				if (tint != -1) {
 					quad.color(i, ARGB.multiply(quad.color(i), tint));
@@ -211,7 +236,7 @@ public final class RenderTintContext {
 		return tint == -1 ? color : ARGB.multiply(color, tint);
 	}
 
-	/** Java replica of the (niris) lightmap block-brightness curve. */
+	/** Java replica of the HDR lightmap block-brightness curve. */
 	private static float blockBrightness(int lightByte) {
 		if (lightByte <= 0) {
 			return 0.0F;
@@ -292,7 +317,10 @@ public final class RenderTintContext {
 	}
 
 	/** Shared LHCE tint resolution at a world position; -1 (identity) when the
-	 *  position is outside colored light or vanilla light dominates there. */
+	 *  position is outside colored light or vanilla light dominates there.
+	 *  A bound source's own cell is exempt from the vanilla-dominance gate:
+	 *  its vanilla byte is only the source's own fallback, so the source's
+	 *  ambience particles and the things rendered in the cell tint fully. */
 	private static int tintAt(BlockPos pos) {
 		if (!com.lighthlib.engine.LHCEConfig.get().enableColoredLight) {
 			return -1; // colored-light master switch off: brightness only
@@ -312,7 +340,7 @@ public final class RenderTintContext {
 		}
 		int vanillaByte = realLevel.getBrightness(LightLayer.BLOCK, pos) << 4;
 		int byte01 = engine.blockByteAt(pos.asLong(), h);
-		if (byte01 <= vanillaByte) {
+		if (byte01 <= vanillaByte && !isBoundSourceCell(realLevel, pos)) {
 			return -1;
 		}
 		return ambientMergeTint(color, byte01, pos, engine);

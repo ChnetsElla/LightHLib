@@ -49,12 +49,28 @@ public final class HLightMath {
 	private static final double LOG1P_RATIO = Math.log1p(MAX_HLIGHT / 15.0);
 
 	/**
-	 * True when running the "niris" build flavor, which ships patched
-	 * lightmap shaders + an HDR lightmap texture and can therefore render
-	 * light brighter than the vanilla 15-level maximum (bytes 241..255
-	 * address the over-bright part of the extended lightmap curve).
+	 * True when the HDR over-bright lightmap is active: the build ships the
+	 * patched lightmap shaders + an HDR lightmap texture (build-time marker)
+	 * AND the HDR compat module is activated, i.e. no Sodium is installed
+	 * (Sodium replaces the lightmap pipeline the HDR shaders patch - the two
+	 * are mutually exclusive). When false, light is capped at the vanilla
+	 * maximum (byte 240); when true, bytes 241..255 address the over-bright
+	 * part of the extended lightmap curve.
+	 *
+	 * <p>Read dynamically: the client compat layer installs a resolver that
+	 * consults the activated module set; the build-time marker alone is the
+	 * default on a dedicated server (no client compat layer).</p>
 	 */
-	public static final boolean NIRIS = HLightMath.class.getResource("/niris.marker") != null;
+	public static boolean HDR() {
+		return HLightMath.class.getResource("/hdr.marker") != null && HDR_ACTIVE.getAsBoolean();
+	}
+
+	private static volatile java.util.function.BooleanSupplier HDR_ACTIVE = () -> true;
+
+	/** Installs the runtime HDR-activation resolver (client compat layer). */
+	public static void setHdrActiveResolver(java.util.function.BooleanSupplier resolver) {
+		HDR_ACTIVE = resolver;
+	}
 
 	/**
 	 * The smooth block-light byte (0..255).
@@ -73,7 +89,7 @@ public final class HLightMath {
 	 *       floor, so the visible edge still dissolves.</li>
 	 *   <li>Values above 15 follow the same linear falloff logic, rendered
 	 *       stronger: the main build caps at the vanilla maximum (byte 240),
-	 *       while the niris build continues past it at the vanilla top-level
+	 *       while the HDR build continues past it at the vanilla top-level
 	 *       growth ratio into bytes 241..255, reaching ~7.4x vanilla full
 	 *       brightness at 65535. The ^0.7 spread keeps small level changes
 	 *       (20 -&gt; 50 -&gt; 100) clearly visible.</li>
@@ -95,9 +111,9 @@ public final class HLightMath {
 		if (hLight <= 15) {
 			return (int) Math.round(240.0 * Math.pow(hLight / 15.0, fringeCurve));
 		}
-		if (NIRIS) {
+		if (HDR()) {
 			double t = Math.log1p(hLight / 15.0) / LOG1P_RATIO;
-			int extension = (int) Math.round(15.0 * Math.pow(t, LHCEConfig.get().nirisExtensionCurve));
+			int extension = (int) Math.round(15.0 * Math.pow(t, LHCEConfig.get().hdrExtensionCurve));
 			return Math.min(255, 240 + extension);
 		}
 		return 240;
@@ -132,7 +148,7 @@ public final class HLightMath {
 
 	/**
 	 * The displayed brightness as a multiplier of vanilla full brightness
-	 * (0..1 in the main build; 0..~7.4 in the niris build, where light above
+	 * (0..1 in the sodium&iris build; 0..~7.4 in the HDR build, where light above
 	 * the vanilla 15-level maximum keeps growing at the vanilla ratio).
 	 */
 	public static float displayBrightness(int hLight) {
@@ -143,7 +159,7 @@ public final class HLightMath {
 		if (b <= 240) {
 			return b / (960.0F - 3.0F * b);
 		}
-		// niris extension: continue at ~+28% per virtual level (the vanilla
+		// HDR extension: continue at ~+28% per virtual level (the vanilla
 		// top-level growth ratio), ~7.4x at byte 255
 		return Math.min(7.4F, (float) Math.pow(1.284, (b - 240) * (8.0 / 15.0)));
 	}

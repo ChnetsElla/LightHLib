@@ -336,19 +336,29 @@ public final class HLCommand {
 		Level level = player.level();
 		LHCEngine server = LightHLib.LHCE(level);
 		StringBuilder text = new StringBuilder(String.format(
-				"[status] server: spawnListener=%s lit=%d sources=%d secondary=%d pending=%d dirty=%d xthread=%d settle=%s",
+				"[status] server: spawnListener=%s lit=%d sources=%d secondary=%d pending=%d dirty=%d xthread=%d settle=%s mobileNet=%d",
 				com.lighthlib.impl.LightHLibImpl.isLightEngineBound(level) ? "bound" : "UNBOUND",
 				server.fieldSize(), server.sourceCount(), server.secondaryColorCount(),
 				server.pendingCount(), server.dirtySectionCount(), server.crossThreadCheckCount(),
-				server.settleState()));
+				server.settleState(),
+				com.lighthlib.network.MobileLightSync.lastBroadcastCount((ServerLevel) level)));
 		Level clientLevel = LHCEngine.clientLevel();
 		if (clientLevel != null) {
-			LHCEngine client = LHCEngine.forLevel(clientLevel);
-			text.append(String.format(
-					" | client: renderListener=%s (light-engine unbound by design) lit=%d sources=%d secondary=%d pending=%d dirty=%d settle=%s",
-					client.hasUpdateListener() ? "bound" : "none",
-					client.fieldSize(), client.sourceCount(), client.secondaryColorCount(),
-					client.pendingCount(), client.dirtySectionCount(), client.settleState()));
+			LHCEngine clientEngine = com.lighthlib.impl.LightHLibImpl.existingEngine(clientLevel);
+			if (clientEngine != null) {
+				try {
+					text.append(String.format(
+							" | client: renderListener=%s (light-engine unbound by design) lit=%d sources=%d secondary=%d pending=%d dirty=%d settle=%s",
+							clientEngine.hasUpdateListener() ? "bound" : "none",
+							clientEngine.fieldSize(), clientEngine.sourceCount(), clientEngine.secondaryColorCount(),
+							clientEngine.pendingCount(), clientEngine.dirtySectionCount(), clientEngine.settleState()));
+				} catch (RuntimeException e) {
+					// the client engine lives on the render/client thread and is
+					// mutated by it (network apply + tick); reading it from this
+					// server thread can lose the race - report instead of crash
+					text.append(" | client: read failed (").append(e.getClass().getSimpleName()).append(')');
+				}
+			}
 		}
 		com.lighthlib.engine.LHCEConfig cfg = com.lighthlib.engine.LHCEConfig.get();
 		text.append(String.format(
@@ -378,24 +388,32 @@ public final class HLCommand {
 		// issue lives in the engine data or in the render path
 		Level clientLevel = LHCEngine.clientLevel();
 		if (clientLevel != null) {
-			LHCEngine clientEngine = LHCEngine.forLevel(clientLevel);
-			text.append(String.format(" | client: h=%d, color=%s, effective=%s",
-					clientEngine.getHLight(pos),
-					HLightMath.formatHexColor(clientEngine.getColor(pos)),
-					HLightMath.formatHexColor(clientEngine.effectiveColor(pos))));
-			// curve diagnostics: what the client render hook would actually
-			// sample at this position (cellCurves payload + resulting byte)
-			LHCEngine.CellCurve cc = clientEngine.cellCurve(pos.asLong());
-			int ch = clientEngine.getHLight(pos);
-			if (cc != null) {
-				text.append(String.format(
-						" | client curve: intensity=%s, colorCurve=%s, centerByte=%d, distRatio=%.3f, byte=%d",
-						cc.intensityCurve() != null ? cc.intensityCurve() : "none",
-						cc.colorCurve() != null ? "yes" : "none",
-						cc.centerByte(), cc.distanceRatio(), clientEngine.blockByteAt(pos.asLong(), ch)));
-			} else {
-				text.append(String.format(" | client curve: none, byte=%d (default fringe mapping)",
-						clientEngine.blockByteAt(pos.asLong(), ch)));
+			LHCEngine clientEngine = com.lighthlib.impl.LightHLibImpl.existingEngine(clientLevel);
+			if (clientEngine != null) {
+				try {
+					text.append(String.format(" | client: h=%d, color=%s, effective=%s",
+							clientEngine.getHLight(pos),
+							HLightMath.formatHexColor(clientEngine.getColor(pos)),
+							HLightMath.formatHexColor(clientEngine.effectiveColor(pos))));
+					// curve diagnostics: what the client render hook would actually
+					// sample at this position (cellCurves payload + resulting byte)
+					LHCEngine.CellCurve cc = clientEngine.cellCurve(pos.asLong());
+					int ch = clientEngine.getHLight(pos);
+					if (cc != null) {
+						text.append(String.format(
+								" | client curve: intensity=%s, colorCurve=%s, centerByte=%d, distRatio=%.3f, byte=%d",
+								cc.intensityCurve() != null ? cc.intensityCurve() : "none",
+								cc.colorCurve() != null ? "yes" : "none",
+								cc.centerByte(), cc.distanceRatio(), clientEngine.blockByteAt(pos.asLong(), ch)));
+					} else {
+						text.append(String.format(" | client curve: none, byte=%d (default fringe mapping)",
+								clientEngine.blockByteAt(pos.asLong(), ch)));
+					}
+				} catch (RuntimeException e) {
+					// cross-thread read of the client engine (this command runs
+					// on the server thread): report the race instead of crashing
+					text.append(" | client: read failed (").append(e.getClass().getSimpleName()).append(')');
+				}
 			}
 		}
 		source.sendSuccess(() -> Component.literal(text.toString()), false);

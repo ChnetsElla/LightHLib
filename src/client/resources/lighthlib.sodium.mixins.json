@@ -1,9 +1,11 @@
 {
 	"required": false,
-	"package": "com.lighthlib.client.compat.mixin",
+	"package": "com.lighthlib.client.compat.sodium.mixin",
 	"compatibilityLevel": "JAVA_25",
+	"plugin": "com.lighthlib.client.compat.CompatMixinPlugin",
 	"mixins": [
-		"SodiumLightPipelineMixin"
+		"SodiumLightPipelineMixin",
+		"SodiumFluidRendererMixin"
 	],
 	"injectors": {
 		"defaultRequire": 0

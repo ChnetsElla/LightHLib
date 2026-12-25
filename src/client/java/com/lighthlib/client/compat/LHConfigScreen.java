@@ -32,7 +32,7 @@ public final class LHConfigScreen extends Screen {
 	int nearestSourceRadius;
 	double ambientFloor;
 	double tintStrength;
-	double nirisExtensionCurve;
+	double hdrExtensionCurve;
 	boolean takeOverVanillaLighting;
 	boolean enableColorBlending;
 	boolean useVanillaLightLogic;
@@ -75,12 +75,11 @@ public final class LHConfigScreen extends Screen {
 				v -> logStartupInfo = v)));
 		addRenderableWidget(col(rightX, topY + rowH * 4, "环境光下限", sliderDouble("环境光下限", 0.05, 2.0,
 				() -> ambientFloor, v -> ambientFloor = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 5, "niris 扩展曲线", sliderDouble("niris 扩展曲线", 0.3, 2.0,
-				() -> nirisExtensionCurve, v -> nirisExtensionCurve = v)));
-		addRenderableWidget(col(rightX, topY + rowH * 6,
-				HLightMath.NIRIS ? "接管原版光照" : "接管原版光照(仅niris)",
-				toggle(HLightMath.NIRIS ? "接管原版光照" : "接管原版光照(仅niris)",
-						takeOverVanillaLighting, v -> takeOverVanillaLighting = v)));
+		addRenderableWidget(col(rightX, topY + rowH * 5, "HDR 扩展曲线", sliderDouble("HDR 扩展曲线", 0.3, 2.0,
+				() -> hdrExtensionCurve, v -> hdrExtensionCurve = v)));
+		String takeOverLabel = HLightMath.HDR() ? "接管原版光照" : "接管原版光照(需无Sodium的默认版)";
+		addRenderableWidget(col(rightX, topY + rowH * 6, takeOverLabel,
+				toggle(takeOverLabel, takeOverVanillaLighting, v -> takeOverVanillaLighting = v)));
 		// footer
 		addRenderableWidget(Button.builder(Component.literal("保存并关闭"), b -> saveAndClose())
 				.bounds(leftX, this.height - 30, colW, 20).build());

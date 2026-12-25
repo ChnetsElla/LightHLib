@@ -2,6 +2,7 @@
 	"required": false,
 	"package": "com.lighthlib.client.compat.indigo",
 	"compatibilityLevel": "JAVA_25",
+	"plugin": "com.lighthlib.client.compat.CompatMixinPlugin",
 	"client": [
 		"IndigoAltRendererMixin"
 	],

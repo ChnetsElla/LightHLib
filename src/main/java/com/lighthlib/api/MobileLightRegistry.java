@@ -36,9 +36,18 @@ public final class MobileLightRegistry {
 	}
 
 	/** One registered binding: either an entity-instance function or an
-	 *  item-stack function (never both), plus color and overrides. */
+	 *  item-stack function (never both), plus color and overrides. A binding
+	 *  made from an {@link HLight} object keeps the object so the per-tick
+	 *  resolve picks up its runtime color override live (the emission
+	 *  function routes through the HLight's runtime control already). */
 	private record Binding(ToIntFunction<Entity> entityEmission, ToIntFunction<ItemStack> itemEmission,
-			int colorRgb, HLightRegistry.Overrides overrides) {
+			int colorRgb, HLightRegistry.Overrides overrides, HLight source) {
+
+		/** The effective color: the bound HLight's runtime override when set,
+		 *  else the binding's declared color. */
+		int color() {
+			return source != null ? source.effectiveRuntimeColor() : colorRgb;
+		}
 	}
 
 	private static final Map<EntityType<?>, Binding> ENTITY_BINDINGS = new ConcurrentHashMap<>();
@@ -62,7 +71,7 @@ public final class MobileLightRegistry {
 		}
 		ENTITY_BINDINGS.put(type, new Binding(emission, null,
 				color != null ? color & 0xFFFFFF : HLightMath.WHITE_RGB,
-				sanitize(overrides)));
+				sanitize(overrides), null));
 	}
 
 	/** Binds a colored HLib light to an item: dropped {@link ItemEntity}s
@@ -74,7 +83,7 @@ public final class MobileLightRegistry {
 		}
 		ITEM_BINDINGS.put(item, new Binding(null, emission,
 				color != null ? color & 0xFFFFFF : HLightMath.WHITE_RGB,
-				sanitize(overrides)));
+				sanitize(overrides), null));
 	}
 
 	/** Binds a registered {@link HLight} object to every entity of the type:
@@ -88,7 +97,7 @@ public final class MobileLightRegistry {
 		}
 		ENTITY_BINDINGS.put(type, new Binding(light::entityEmissionAt, null,
 				light.hasColor() ? light.color() & 0xFFFFFF : HLightMath.WHITE_RGB,
-				sanitize(light.overrides())));
+				sanitize(light.overrides()), light));
 	}
 
 	/** Binds a registered {@link HLight} object to an item (dropped stacks
@@ -103,7 +112,7 @@ public final class MobileLightRegistry {
 		}
 		ITEM_BINDINGS.put(item, new Binding(null, light::itemEmissionAt,
 				light.hasColor() ? light.color() & 0xFFFFFF : HLightMath.WHITE_RGB,
-				sanitize(light.overrides())));
+				sanitize(light.overrides()), light));
 	}
 
 	private static HLightRegistry.Overrides sanitize(HLightRegistry.Overrides overrides) {
@@ -113,28 +122,35 @@ public final class MobileLightRegistry {
 	/**
 	 * Resolves the effective mobile light of one entity: its own type
 	 * binding, else (for item entities) the stack's item binding, else (for
-	 * living entities) the strongest item binding of either hand. Returns
-	 * null when nothing binds or the resolved emission is zero (the sync
-	 * then treats the entity as unlit).
+	 * living entities) the strongest item binding of either hand (ties go
+	 * to the main hand). Returns null when nothing binds or the resolved
+	 * emission is zero (the sync then treats the entity as unlit).
 	 */
 	public static Resolved resolve(Entity entity) {
 		Binding binding = ENTITY_BINDINGS.get(entity.getType());
+		// a type binding with a positive emission always wins; a zero/absent
+		// one falls through to item-entity/hand resolution instead of
+		// short-circuiting the whole chain
 		if (binding != null && binding.entityEmission() != null) {
 			int e = HLightMath.clampHLight(binding.entityEmission().applyAsInt(entity));
 			if (e > 0) {
-				return new Resolved(e, binding.colorRgb(), binding.overrides());
+				return new Resolved(e, binding.color(), binding.overrides());
 			}
 		}
 		if (entity instanceof ItemEntity itemEntity) {
 			return resolveStack(itemEntity.getItem());
 		}
 		if (entity instanceof LivingEntity living) {
-			// main hand wins over off hand on equal emission (checked first)
-			Resolved hand = resolveStack(living.getMainHandItem());
-			if (hand == null) {
-				hand = resolveStack(living.getOffhandItem());
+			// the strongest hand wins; main hand wins the equal-emission tie
+			Resolved main = resolveStack(living.getMainHandItem());
+			Resolved off = resolveStack(living.getOffhandItem());
+			if (main == null) {
+				return off;
 			}
-			return hand;
+			if (off == null || main.emission() >= off.emission()) {
+				return main;
+			}
+			return off;
 		}
 		return null;
 	}
@@ -148,6 +164,6 @@ public final class MobileLightRegistry {
 			return null;
 		}
 		int e = HLightMath.clampHLight(binding.itemEmission().applyAsInt(stack));
-		return e > 0 ? new Resolved(e, binding.colorRgb(), binding.overrides()) : null;
+		return e > 0 ? new Resolved(e, binding.color(), binding.overrides()) : null;
 	}
 }

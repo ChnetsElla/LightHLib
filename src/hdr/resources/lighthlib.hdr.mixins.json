@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"package": "com.lighthlib.client.compat.hdr",
+	"compatibilityLevel": "JAVA_25",
+	"plugin": "com.lighthlib.client.compat.CompatMixinPlugin",
+	"mixins": [
+		"HdrLightmapMixin",
+		"HdrRenderPipelinesMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}

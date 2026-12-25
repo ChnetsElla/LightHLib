@@ -20,7 +20,7 @@ final class LHCEConfigHolder {
 		screen.nearestSourceRadius = config.nearestSourceRadius;
 		screen.ambientFloor = config.ambientFloor;
 		screen.tintStrength = config.tintStrength;
-		screen.nirisExtensionCurve = config.nirisExtensionCurve;
+		screen.hdrExtensionCurve = config.hdrExtensionCurve;
 		screen.takeOverVanillaLighting = config.takeOverVanillaLighting;
 		screen.enableColorBlending = config.enableColorBlending;
 		screen.useVanillaLightLogic = config.useVanillaLightLogic;
@@ -36,7 +36,7 @@ final class LHCEConfigHolder {
 		fresh.nearestSourceRadius = screen.nearestSourceRadius;
 		fresh.ambientFloor = screen.ambientFloor;
 		fresh.tintStrength = screen.tintStrength;
-		fresh.nirisExtensionCurve = screen.nirisExtensionCurve;
+		fresh.hdrExtensionCurve = screen.hdrExtensionCurve;
 		fresh.takeOverVanillaLighting = screen.takeOverVanillaLighting;
 		fresh.enableColorBlending = screen.enableColorBlending;
 		fresh.useVanillaLightLogic = screen.useVanillaLightLogic;

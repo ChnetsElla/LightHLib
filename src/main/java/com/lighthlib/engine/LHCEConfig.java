@@ -74,12 +74,12 @@ public final class LHCEConfig {
 	 *  [0.0, 2.0]. */
 	public double tintStrength = 1.0;
 
-	/** Exponent of the niris HDR extension curve (bytes 241..255):
+	/** Exponent of the HDR extension curve (bytes 241..255):
 	 *  {@code extension = 15 * t^curve}. Lower = small level changes become
 	 *  visible sooner (reaches full 7.4x earlier); higher = the
-	 *  over-bright range stretches out. Only used by the niris build.
+	 *  over-bright range stretches out. Only used by the HDR build.
 	 *  Clamped to [0.3, 2.0]. */
-	public double nirisExtensionCurve = 0.7;
+	public double hdrExtensionCurve = 0.7;
 
 	/** Whether overlapping differently-colored HLib lights blend smoothly at
 	 *  render time: each cell mixes its two strongest differently-colored
@@ -91,7 +91,7 @@ public final class LHCEConfig {
 	public boolean enableColorBlending = true;
 
 	/** Whether HLib takes over the rendering of vanilla light content
-	 *  (niris build only). When false (default), lightmap bytes 0..240 -
+	 *  (HDR build only). When false (default), lightmap bytes 0..240 -
 	 *  the entire vanilla range - render exactly vanilla (stepped 16-level
 	 *  curve, warm BlockLightTint, 1.0 output clamp); installing the mod
 	 *  with no HLib source placed changes nothing vanilla. When true, HLib's
@@ -126,7 +126,7 @@ public final class LHCEConfig {
 		c.nearestSourceRadius = this.nearestSourceRadius;
 		c.ambientFloor = this.ambientFloor;
 		c.tintStrength = this.tintStrength;
-		c.nirisExtensionCurve = this.nirisExtensionCurve;
+		c.hdrExtensionCurve = this.hdrExtensionCurve;
 		c.takeOverVanillaLighting = this.takeOverVanillaLighting;
 		c.enableColorBlending = this.enableColorBlending;
 		c.useVanillaLightLogic = this.useVanillaLightLogic;
@@ -167,6 +167,7 @@ public final class LHCEConfig {
 		if (Files.exists(path)) {
 			try {
 				String json = Files.readString(path, StandardCharsets.UTF_8);
+				json = migrateLegacyKeys(path, json, gson);
 				LHCEConfig read = gson.fromJson(json, LHCEConfig.class);
 				if (read != null) {
 					config = read;
@@ -205,21 +206,52 @@ public final class LHCEConfig {
 		return "nodeBudget=" + fresh.nodeBudgetPerTick + ", falloff=" + fresh.falloffPerBlock
 				+ ", fringeCurve=" + fresh.fringeCurve + ", nearestSourceRadius=" + fresh.nearestSourceRadius
 				+ ", ambientFloor=" + fresh.ambientFloor + ", tintStrength=" + fresh.tintStrength
-				+ ", nirisExtensionCurve=" + fresh.nirisExtensionCurve
+				+ ", hdrExtensionCurve=" + fresh.hdrExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
 				+ ", colorBlending=" + fresh.enableColorBlending
 				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting
 				+ ", vanillaLightLogic=" + fresh.useVanillaLightLogic;
 	}
 
+	/** Renames the pre-2026-12-22 config key in place: when the legacy
+	 *  {@code nirisExtensionCurve} entry is present, its value is copied to
+	 *  {@code hdrExtensionCurve} (unless the new key already exists), the
+	 *  legacy key is dropped and the file is rewritten so no stale "niris"
+	 *  entry survives a single launch. Returns the cleaned JSON text. */
+	private static String migrateLegacyKeys(Path path, String json, Gson gson) {
+		try {
+			com.google.gson.JsonObject tree = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+			if (tree.has("nirisExtensionCurve")) {
+				if (!tree.has("hdrExtensionCurve")) {
+					tree.add("hdrExtensionCurve", tree.get("nirisExtensionCurve"));
+				}
+				tree.remove("nirisExtensionCurve");
+				String cleaned = gson.toJson(tree);
+				try {
+					Files.writeString(path, cleaned, StandardCharsets.UTF_8);
+				} catch (IOException e) {
+					LightHLibEngineLog.LOGGER.warn("Could not rewrite migrated lighthlib.json", e);
+				}
+				LightHLibEngineLog.LOGGER.info("Migrated legacy config key 'nirisExtensionCurve' -> 'hdrExtensionCurve'");
+				return cleaned;
+			}
+		} catch (RuntimeException ignored) {
+			// not a JSON object - let the typed read below handle or ignore it
+		}
+		return json;
+	}
+
 	private void sanitize() {
 		this.nodeBudgetPerTick = Math.clamp(this.nodeBudgetPerTick, 1024, 1 << 22);
-		this.falloffPerBlock = Math.clamp(this.falloffPerBlock, 1, 4096);
+		// the queue-entry bitfield carries falloff in 3 bits: 1..7 is the real
+		// engine ceiling (json hand-edits beyond it saturate here, matching
+		// LightInit's documented clamp instead of silently saturating at 4096)
+		this.falloffPerBlock = Math.clamp(this.falloffPerBlock, 1, 7);
 		this.fringeCurve = Math.clamp(this.fringeCurve, 1.0, 2.0);
 		this.nearestSourceRadius = Math.clamp(this.nearestSourceRadius, 16, 1024);
 		this.ambientFloor = Math.clamp(this.ambientFloor, 0.05, 2.0);
 		this.tintStrength = Math.clamp(this.tintStrength, 0.0, 2.0);
-		this.nirisExtensionCurve = Math.clamp(this.nirisExtensionCurve, 0.3, 2.0);
+		this.hdrExtensionCurve = Math.clamp(this.hdrExtensionCurve, 0.3, 2.0);
 	}
 
 	/** Reloads {@code config/lighthlib.json} at runtime, applying sanitized
@@ -232,7 +264,7 @@ public final class LHCEConfig {
 		return "nodeBudget=" + fresh.nodeBudgetPerTick + ", falloff=" + fresh.falloffPerBlock
 				+ ", fringeCurve=" + fresh.fringeCurve + ", nearestSourceRadius=" + fresh.nearestSourceRadius
 				+ ", ambientFloor=" + fresh.ambientFloor + ", tintStrength=" + fresh.tintStrength
-				+ ", nirisExtensionCurve=" + fresh.nirisExtensionCurve
+				+ ", hdrExtensionCurve=" + fresh.hdrExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
 				+ ", colorBlending=" + fresh.enableColorBlending
 				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting

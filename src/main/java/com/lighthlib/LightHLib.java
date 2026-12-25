@@ -29,6 +29,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -128,7 +131,7 @@ public class LightHLib implements ModInitializer {
 	public static final String VERSION = net.fabricmc.loader.api.FabricLoader.getInstance()
 			.getModContainer(MOD_ID)
 			.map(container -> container.getMetadata().getVersion().getFriendlyString())
-			.orElse("fabric-bata-v1.0");
+			.orElse("unknown");
 
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
@@ -328,8 +331,12 @@ public class LightHLib implements ModInitializer {
 	/**
 	 * Sets a runtime per-position source color override (packed 0xRRGGBB): the
 	 * source at {@code pos} is repainted with this color instead of its
-	 * registered one, on the engine of {@code level}. Typically called from a
-	 * light-source block entity when its color data changes, then followed by
+	 * registered one, on the engine of {@code level}. The color arm of the
+	 * position-level runtime control family ({@link #setSourceEnabled} /
+	 * {@link #setSourceIntensity} / this); for definition-level control of all
+	 * bound sources use the {@code HLight} object's {@code setHLightColor}.
+	 * Typically called from a light-source block entity when its color data
+	 * changes, then followed by
 	 * {@link #requestRelight(Level, net.minecraft.core.BlockPos)} (or
 	 * {@link #forceReflood} for color-only changes).
 	 */
@@ -348,6 +355,46 @@ public class LightHLib implements ModInitializer {
 		LHCE(level).clearSourceColor(pos);
 	}
 
+	// ---------------------------------------------------------------------
+	// Runtime property control (position level, single-instance control)
+	// ---------------------------------------------------------------------
+	// Definition-level runtime control (turnOff/turnOn/setHLightIntensity/
+	// setHLightColor) lives on the HLight object itself; resolve the object
+	// via HLightRegistry.hLightOf(block), HLight.get(key) or
+	// LHCEngine.sourceHLight(pos) and call it there.
+
+	/**
+	 * Position-level runtime switch of one source cell: {@code false} forces
+	 * the cell's effective emission to 0 (its field drains on the next tick),
+	 * {@code true} restores the definition-level state (the bound HLight's own
+	 * runtime control and the declared functions). Independent of the bound
+	 * HLight's {@code turnOffHLight()}: the stricter of the two wins. The
+	 * per-position escape hatch for controlling one instance of a light that
+	 * many blocks share - prefer a dedicated HLight per instance when
+	 * practical.
+	 */
+	public static void setSourceEnabled(Level level, net.minecraft.core.BlockPos pos, boolean enabled) {
+		LHCE(level).setSourceEnabled(pos, enabled);
+	}
+
+	/**
+	 * Position-level runtime intensity override of one source cell (16-bit,
+	 * clamped): while set, the cell emits exactly this level, ahead of the
+	 * bound HLight's own runtime override and the declared functions.
+	 */
+	public static void setSourceIntensity(Level level, net.minecraft.core.BlockPos pos, int level16) {
+		LHCE(level).setSourceIntensity(pos, level16);
+	}
+
+	/**
+	 * Clears the position-level intensity override of a source cell (back to
+	 * the definition-level state).
+	 */
+	public static void clearSourceIntensity(Level level, net.minecraft.core.BlockPos pos) {
+		LHCE(level).clearSourceIntensity(pos);
+	}
+
+
 	/**
 	 * Collapses the light field of the source at a position and re-floods it
 	 * with the (possibly updated) per-position color override - the repaint
@@ -358,9 +405,13 @@ public class LightHLib implements ModInitializer {
 		LHCE(level).forceReflood(pos);
 	}
 
+	/** One-shot guard for the non-HDR takeOverVanillaLighting warning. */
+	private static final java.util.concurrent.atomic.AtomicBoolean takeOverVanillaWarn =
+			new java.util.concurrent.atomic.AtomicBoolean();
+
 	/**
 	 * Sets whether HLib takes over the rendering of vanilla light content
-	 * (niris build only). {@code false} (default) keeps the entire vanilla
+	 * (HDR build only). {@code false} (default) keeps the entire vanilla
 	 * byte range (0..240) rendering exactly vanilla - stepped 16-level
 	 * curve, warm block-light tint, 1.0 output clamp - so installing the
 	 * mod with no HLib source placed changes nothing vanilla. {@code true}
@@ -368,12 +419,22 @@ public class LightHLib implements ModInitializer {
 	 * curve, lifted fringe, neutral-white tint and HDR output headroom
 	 * (brighter, whiter torch light). Persists to
 	 * {@code config/lighthlib.json} and takes effect from the next rendered
-	 * frame. On the main (Sodium/Iris-compatible) build the flag is stored
+	 * frame. On the sodium&iris build the flag is stored
 	 * but has no rendering effect.
 	 *
 	 * @return the new value
 	 */
 	public static boolean HLibAccessToOriginalContent(boolean takeOver) {
+		if (takeOver && !HLightMath.HDR()) {
+			// one-shot: without the HDR module this flag is inert (the
+			// sodium&iris build, or a Sodium install on the default build)
+			// - say so once instead of failing silently
+			if (takeOverVanillaWarn.compareAndSet(false, true)) {
+				LOGGER.warn("takeOverVanillaLighting=true has no rendering effect while the"
+						+ " HDR module is inactive (Sodium present or sodium&iris build)"
+						+ " - it only applies to the HDR build without Sodium");
+			}
+		}
 		LHCEConfig fresh = LHCEConfig.get().copy();
 		fresh.takeOverVanillaLighting = takeOver;
 		LHCEConfig.applyAndSave(fresh);
@@ -382,7 +443,7 @@ public class LightHLib implements ModInitializer {
 
 	/**
 	 * Whether HLib currently takes over the rendering of vanilla light
-	 * content (niris build only; see
+	 * content (HDR build only; see
 	 * {@link #HLibAccessToOriginalContent(boolean)}). Mirrors the
 	 * {@code takeOverVanillaLighting} entry of {@code config/lighthlib.json}
 	 * and the ModMenu toggle.
@@ -618,6 +679,68 @@ public class LightHLib implements ModInitializer {
 					.setId(HL_TEST_BLOCK_ITEM_KEY)
 					.useBlockDescriptionPrefix()));
 
+	// --- mobile light test item (public API only) ----------------------------
+
+	/** Key of the mobile light test item. */
+	public static final ResourceKey<Item> HL_MOBILE_LIGHT_ITEM_KEY =
+			ResourceKey.create(Registries.ITEM, id("hl_mobile_light_item"));
+
+	/** The mobile light's ID signature. */
+	public static final ResourceKey<HLight> HL_MOBILE_LIGHT_KEY =
+			ResourceKey.create(HLight.REGISTRY_KEY, id("mobile_light"));
+
+	/** Colors cycled by shift+right-click on the mobile light test item. */
+	public static final int[] HL_MOBILE_LIGHT_COLORS = { 0xFF8C00, 0x00BFFF, 0x7FFF00, 0xFF4040, 0xBF7FFF };
+
+	/** Default 16-bit level of the mobile light test item. */
+	public static final int HL_MOBILE_LIGHT_DEFAULT_LEVEL = 20;
+
+	/** The mobile light's complete source object: an item-level 16-bit light
+	 *  with a warm orange color, registered under its ID signature. */
+	public static final HLight HL_MOBILE_LIGHT = HLight.register(new HLight(HL_MOBILE_LIGHT_KEY,
+			new HLightDrop()
+					.HItemLevel(stack -> HL_MOBILE_LIGHT_DEFAULT_LEVEL)
+					.HLightColor(255, 140, 0)));
+
+	/** The mobile light test item: held (either hand) or dropped, it carries
+	 *  {@link #HL_MOBILE_LIGHT} (16-bit level {@value #HL_MOBILE_LIGHT_DEFAULT_LEVEL},
+	 *  warm orange). Right-click steps the intensity, shift+right-click cycles
+	 *  the color - both via the runtime property control API on the HLight object. */
+	public static final Item HL_MOBILE_LIGHT_ITEM = Registry.register(
+			BuiltInRegistries.ITEM, HL_MOBILE_LIGHT_ITEM_KEY,
+			new Item(new Item.Properties()
+					.setId(HL_MOBILE_LIGHT_ITEM_KEY)
+					.stacksTo(1)) {
+				@Override
+				public InteractionResult use(Level level, Player player, InteractionHand hand) {
+					// Server-authoritative: apply the runtime property control on
+					// the server only; the client sees the result via the light
+					// state propagation (and the held-item light sync).
+					if (level.isClientSide()) {
+						return InteractionResult.SUCCESS;
+					}
+					if (player.isShiftKeyDown()) {
+						// shift+use: cycle the runtime color override
+						HL_MOBILE_LIGHT.setHLightColor(HL_MOBILE_LIGHT_COLORS[player.getRandom().nextInt(HL_MOBILE_LIGHT_COLORS.length)]);
+						return InteractionResult.CONSUME;
+					}
+					// use: step the runtime intensity override
+					// (default 20 -> 200 -> 1000 -> 65535 -> off -> default 20 ...)
+					if (!HL_MOBILE_LIGHT.isHLightOn()) {
+						HL_MOBILE_LIGHT.turnOnHLight();
+					} else if (HL_MOBILE_LIGHT.hLightIntensityOverride() < 200) {
+						HL_MOBILE_LIGHT.setHLightIntensity(200);
+					} else if (HL_MOBILE_LIGHT.hLightIntensityOverride() < 1000) {
+						HL_MOBILE_LIGHT.setHLightIntensity(1000);
+					} else if (HL_MOBILE_LIGHT.hLightIntensityOverride() < 65535) {
+						HL_MOBILE_LIGHT.setHLightIntensity(65535);
+					} else {
+						HL_MOBILE_LIGHT.turnOffHLight();
+					}
+					return InteractionResult.CONSUME;
+				}
+			});
+
 	@Override
 	public void onInitialize() {
 		LHCEConfig.get();
@@ -627,17 +750,35 @@ public class LightHLib implements ModInitializer {
 		// is the registered HL_TEST_LIGHT object.
 		HLightRegistry.bindHLight(HL_TEST_BLOCK, HL_TEST_LIGHT);
 
+		// The mobile light test item, bound purely through the public API:
+		// HLight object (item level + color) -> setHLightEntity(Item, HLight).
+		// Held in either hand or dropped, it carries the light; the light's
+		// runtime property control (turnOn/turnOff/set*) is exercised by the
+		// item's own right-click interactions.
+		setHLightEntity(HL_MOBILE_LIGHT_ITEM, HL_MOBILE_LIGHT);
+
 		// Server lifecycle wiring
 		ServerLevelEvents.LOAD.register(LightHLibImpl::onServerLevelLoad);
 		ServerLevelEvents.UNLOAD.register(LightHLibImpl::onServerLevelUnload);
+		// mobile-light network sync: payload type + join/unload hooks
+		com.lighthlib.network.MobileLightSync.initialize();
 		ServerTickEvents.END_LEVEL_TICK.register(level -> {
 			if (RESCAN_ALL_REQUESTED) {
 				RESCAN_ALL_REQUESTED = false;
 				LightHLibImpl.requestRescanAll(level);
 			}
 			// mobile (entity/item) lights: resolve before the engine tick so
-			// their waves drain in the very same tick
-			LightHLibImpl.syncMobileSources(level, level.getAllEntities(), null);
+			// their waves drain in the very same tick; the resolved set feeds
+			// the authoritative network broadcast (server-authoritative mobile
+			// light: clients apply instead of deriving)
+			java.util.List<com.lighthlib.network.MobileLightSync.Entry> mobile =
+					new java.util.ArrayList<>(16);
+			LightHLibImpl.syncMobileSources(level, level.getAllEntities(), null, mobile);
+			com.lighthlib.network.MobileLightSync.syncToPlayers(level, mobile);
+			// runtime property control (turnOff/turnOn/setHLight*): re-check
+			// this level's sources bound to lights changed since the last tick
+			com.lighthlib.engine.RuntimeLightState.flushServer(
+					com.lighthlib.impl.LightHLibImpl.engine(level));
 			LightHLibImpl.tickLevel(level);
 			// logic light events (enter/stay/exit) after the engine tick, on
 			// the server main thread (the level's tick thread)
@@ -656,7 +797,10 @@ public class LightHLib implements ModInitializer {
 		CreativeModeTabEvents.modifyOutputEvent(
 						ResourceKey.create(Registries.CREATIVE_MODE_TAB,
 								Identifier.fromNamespaceAndPath("minecraft", "functional_blocks")))
-				.register(output -> output.accept(HL_TEST_BLOCK_ITEM));
+				.register(output -> {
+					output.accept(HL_TEST_BLOCK_ITEM);
+					output.accept(HL_MOBILE_LIGHT_ITEM);
+				});
 
 		if (LHCEConfig.get().logStartupInfo) {
 			LOGGER.info("LightHLib initialized: 16-bit light channel active (max {})", HLightMath.MAX_HLIGHT);

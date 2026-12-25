@@ -25,7 +25,7 @@ public record GlobalLightConfig(
 		int nearestSourceRadius,
 		double ambientFloor,
 		double tintStrength,
-		double nirisExtensionCurve,
+		double hdrExtensionCurve,
 		boolean takeOverVanillaLighting,
 		boolean enableColorBlending,
 		boolean useVanillaLightLogic) {
@@ -59,7 +59,7 @@ public record GlobalLightConfig(
 				c.nearestSourceRadius,
 				c.ambientFloor,
 				c.tintStrength,
-				c.nirisExtensionCurve,
+				c.hdrExtensionCurve,
 				c.takeOverVanillaLighting,
 				c.enableColorBlending,
 				c.useVanillaLightLogic);
@@ -75,7 +75,7 @@ public record GlobalLightConfig(
 				+ ", tintStrength=" + tintStrength
 				+ ", ambientFloor=" + ambientFloor
 				+ ", nearestSourceRadius=" + nearestSourceRadius
-				+ ", nirisExtensionCurve=" + nirisExtensionCurve
+				+ ", hdrExtensionCurve=" + hdrExtensionCurve
 				+ ", takeOverVanillaLighting=" + takeOverVanillaLighting
 				+ ", vanillaLightLogic=" + useVanillaLightLogic
 				+ ", startupLog=" + logStartupInfo + "]";
