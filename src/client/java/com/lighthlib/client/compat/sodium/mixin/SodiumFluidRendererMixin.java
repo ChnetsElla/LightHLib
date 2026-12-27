@@ -63,11 +63,17 @@ public abstract class SodiumFluidRendererMixin {
 		FOLDED.set(true);
 	}
 
-	/** Reset per fluid cell: {@code updateQuad} runs before the write passes. */
+	/** Reset per fluid cell: {@code updateQuad} runs before the write passes.
+	 *  The last two parameters must be the exact erased types ({@code ColorProvider},
+	 *  {@code FluidState}) - Mixin matches handler parameters against the target
+	 *  descriptor, and an {@code Object} placeholder silently fails the
+	 *  injection, which leaves {@code FOLDED} stuck at true after the first
+	 *  face and stops every later fluid from being tinted. */
 	@Inject(method = "updateQuad", at = @At("HEAD"), remap = false)
 	private void lighthlib$resetFluidQuadColor(ModelQuadViewMutable quad, LevelSlice level, BlockPos pos, LightPipeline lighter,
 											   Direction dir, ModelQuadFacing facing, float brightness,
-											   Object colorProvider, Object fluidState, CallbackInfo ci) {
+											   net.caffeinemc.mods.sodium.client.model.color.ColorProvider<net.minecraft.world.level.material.FluidState> colorProvider,
+											   net.minecraft.world.level.material.FluidState fluidState, CallbackInfo ci) {
 		FOLDED.set(false);
 		for (int i = 0; i < 4; i++) {
 			quad.setColor(i, 0);

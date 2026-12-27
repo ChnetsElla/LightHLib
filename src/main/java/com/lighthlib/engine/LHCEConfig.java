@@ -206,7 +206,7 @@ public final class LHCEConfig {
 		return "nodeBudget=" + fresh.nodeBudgetPerTick + ", falloff=" + fresh.falloffPerBlock
 				+ ", fringeCurve=" + fresh.fringeCurve + ", nearestSourceRadius=" + fresh.nearestSourceRadius
 				+ ", ambientFloor=" + fresh.ambientFloor + ", tintStrength=" + fresh.tintStrength
-				+ ", hdrExtensionCurve=" + fresh.hdrExtensionCurve
+								+ ", hdrExtensionCurve=" + fresh.hdrExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
 				+ ", colorBlending=" + fresh.enableColorBlending
 				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting
@@ -264,7 +264,7 @@ public final class LHCEConfig {
 		return "nodeBudget=" + fresh.nodeBudgetPerTick + ", falloff=" + fresh.falloffPerBlock
 				+ ", fringeCurve=" + fresh.fringeCurve + ", nearestSourceRadius=" + fresh.nearestSourceRadius
 				+ ", ambientFloor=" + fresh.ambientFloor + ", tintStrength=" + fresh.tintStrength
-				+ ", hdrExtensionCurve=" + fresh.hdrExtensionCurve
+								+ ", hdrExtensionCurve=" + fresh.hdrExtensionCurve
 				+ ", enableColoredLight=" + fresh.enableColoredLight
 				+ ", colorBlending=" + fresh.enableColorBlending
 				+ ", takeOverVanillaLighting=" + fresh.takeOverVanillaLighting

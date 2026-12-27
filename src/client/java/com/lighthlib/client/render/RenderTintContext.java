@@ -142,11 +142,15 @@ public final class RenderTintContext {
 		}
 		LHCEngine engine = LHCEngine.forLevel(realLevel);
 		int color = engine.renderColor(pos);
+		// the cell the tint's saturation is read from: the quad's own cell,
+		// or the adjacent cell when the surface is lit through its face
+		BlockPos colorPos = pos;
 		if (color == HLightMath.WHITE_RGB) {
 			// opaque surfaces of low-level fields carry no light in their own
 			// cell (full dampening); the face is actually lit by the adjacent
 			// cell, so sample the quad's light face offset once more
-			color = engine.renderColor(pos.relative(quad.lightFace()));
+			colorPos = pos.relative(quad.lightFace());
+			color = engine.renderColor(colorPos);
 		}
 		if (color == HLightMath.WHITE_RGB) {
 			return;
@@ -156,10 +160,13 @@ public final class RenderTintContext {
 		// fallback, not an independent vanilla light: every vertex tints (the
 		// bound block's own surface is part of its light's reach)
 		boolean boundSourceCell = isBoundSourceCell(realLevel, pos);
+		// saturation input: the LHCE level on the lightmap's scale (the
+		// vanilla-byte brightness curve would compress the share)
+		float level = levelShare(engine.getHLight(colorPos));
 		for (int i = 0; i < 4; i++) {
 			int b = quad.lightmap(i) & 0xFF;
 			if (b > vanillaByte || boundSourceCell) {
-				int tint = ambientMergeTint(color, b, pos, engine);
+				int tint = ambientMergeTintShare(color, level, colorPos, engine);
 				if (tint != -1) {
 					quad.color(i, ARGB.multiply(quad.color(i), tint));
 				}
@@ -175,13 +182,40 @@ public final class RenderTintContext {
 	 * comparable, so the color dissolves into the ambient exactly where the
 	 * light itself does. No early fade, no hard saturated boundary.
 	 */
-	public static int ambientMergeTint(int color, int lightByte, BlockPos pos, LHCEngine engine) {
-		float brightness = blockBrightness(lightByte);
+	/**
+	 * Saturation input from an LHCE 16-bit level, on the same scale the
+	 * lightmap uses (see {@code HLightMath#smoothBlockByte}): level 15 is
+	 * the vanilla maximum = full share (1.0); the HDR extension above 15
+	 * adds a little more share through the same log1p compression the
+	 * lightmap applies, saturating at {@code ~1.3}. Levels below 15 scale
+	 * linearly, so the field's fringe keeps a proportional tint.
+	 */
+	public static float levelShare(int hLight) {
+		if (hLight <= 0) {
+			return 0.0F;
+		}
+		if (hLight <= 15) {
+			return hLight / 15.0F;
+		}
+		if (!HLightMath.HDR()) {
+			return 1.0F;
+		}
+		double t = Math.log1p(hLight / 15.0) / Math.log1p(HLightMath.MAX_HLIGHT / 15.0);
+		return (float) Math.min(1.3, 1.0 + 0.3 * t);
+	}
+
+	/**
+	 * The ambient-merge tint from a direct brightness value (0..1.3 range,
+	 * see {@link #levelShare}): the saturation is
+	 * {@code brightness / (ambientFloor + brightness)}, scaled by the
+	 * per-source tint strength and color curve. Every renderer feeds the
+	 * normalized LHCE level into this - the 8-bit light byte through the
+	 * vanilla lightmap curve would compress the share over most of the field.
+	 */
+	public static int ambientMergeTintShare(int color, float brightness, BlockPos pos, LHCEngine engine) {
 		if (brightness <= 0.0F) {
 			return -1;
 		}
-		// per-source overrides of the nearest source win; null fields fall
-		// back to the global LHCEConfig values
 		float ambientFloor = (float) engine.effectiveAmbientFloor(pos);
 		float tintStrength = (float) engine.effectiveTintStrength(pos);
 		float share = brightness / (ambientFloor + brightness);
@@ -232,20 +266,14 @@ public final class RenderTintContext {
 		if (byte01 <= vanillaByte) {
 			return color;
 		}
-		int tint = ambientMergeTint(field, byte01, pos, engine);
+		// Saturation input: the LHCE 16-bit level normalized to 0..1. The
+		// vanilla-byte brightness curve would compress the field's share to
+		// near zero over most of its range (a byte of 60 reads as 0.065), so
+		// water and other fluid surfaces stayed visually their own color -
+		// only the brightness changed. The level itself is what the player
+		// sees as "how much colored light is here".
+		int tint = ambientMergeTintShare(field, levelShare(h), pos, engine);
 		return tint == -1 ? color : ARGB.multiply(color, tint);
-	}
-
-	/** Java replica of the HDR lightmap block-brightness curve. */
-	private static float blockBrightness(int lightByte) {
-		if (lightByte <= 0) {
-			return 0.0F;
-		}
-		if (lightByte <= 240) {
-			float vanilla = lightByte / (960.0F - 3.0F * lightByte);
-			return Math.max(vanilla, lightByte * 0.0019F);
-		}
-		return (float) Math.min(7.4, Math.pow(1.284, (lightByte - 240) * (8.0 / 15.0)));
 	}
 
 	/**
@@ -343,6 +371,8 @@ public final class RenderTintContext {
 		if (byte01 <= vanillaByte && !isBoundSourceCell(realLevel, pos)) {
 			return -1;
 		}
-		return ambientMergeTint(color, byte01, pos, engine);
+		// saturation input: the normalized LHCE 16-bit level, as on the
+		// terrain and fluid paths (one share math for every renderer)
+		return ambientMergeTintShare(color, levelShare(h), pos, engine);
 	}
 }

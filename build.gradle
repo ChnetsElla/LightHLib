@@ -6,13 +6,13 @@ plugins {
 // Build flavors (which compat modules' classes + resources are PACKAGED;
 // activation is decided at runtime by CompatRegistry - see
 // com.lighthlib.client.compat.CompatRegistry):
-//   gradlew build              -> lighthlib-fabric-beta-v1.5              (packaged: HDR over-bright
+//   gradlew build              -> lighthlib-fabric-alpha-v1.5              (packaged: HDR over-bright
 //                                 lightmap shaders + texture; declares breaks on Iris/Sodium because
 //                                 the Sodium adapter classes are NOT in this jar)
-//   gradlew -Psodiris build     -> lighthlib-fabric-beta-sodium&iris-v1.5 (packaged: Sodium adapter;
+//   gradlew -Psodiris build     -> lighthlib-fabric-alpha-sodium&iris-v1.5 (packaged: Sodium adapter;
 //                                 HDR is not shipped, so over-bright is unavailable in this flavor)
 def hdr = !project.hasProperty('sodiris')
-version = hdr ? 'fabric-beta-v1.5' : 'fabric-beta-sodium&iris-v1.5'
+version = hdr ? 'fabric-alpha-v1.5' : 'fabric-alpha-sodium&iris-v1.5'
 
 repositories {
 	// Add repositories to retrieve artifacts from in here.
@@ -94,11 +94,18 @@ processResources {
 			? ''
 			: ",\n\t\t\"sodium\": \">=0.9.2 <0.10\""
 
+	// the Sodium options-sidebar page is wired through Sodium's config API
+	// entry point; the default flavor has no Sodium, so it declares nothing
+	def flavorEntrypoints = hdrFlag
+			? ''
+			: ',\n\t\t"sodium:config_api_user": [\n\t\t\t"com.lighthlib.client.compat.sodium.SodiumConfigIntegration"\n\t\t]'
+
 	inputs.property "version", modVersion
 	inputs.property "mod_version", modVersionProp
 	inputs.property "flavor_mixins", flavorMixins
 	inputs.property "flavor_breaks", flavorBreaks
 	inputs.property "flavor_depends", flavorDepends
+	inputs.property "flavor_entrypoints", flavorEntrypoints
 
 	if (hdrFlag) {
 		from('src/hdr/resources')
@@ -109,7 +116,8 @@ processResources {
 		       "mod_version": modVersionProp,
 		       "flavor_mixins": flavorMixins,
 		       "flavor_breaks": flavorBreaks,
-		       "flavor_depends": flavorDepends
+		       "flavor_depends": flavorDepends,
+			       "flavor_entrypoints": flavorEntrypoints
 	}
 }
 

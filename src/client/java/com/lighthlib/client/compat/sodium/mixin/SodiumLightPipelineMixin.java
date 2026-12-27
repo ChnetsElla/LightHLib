@@ -74,6 +74,8 @@ public abstract class SodiumLightPipelineMixin {
 		if (minecraft == null || minecraft.level == null) {
 			return;
 		}
+		CALC[quad instanceof MutableQuadViewImpl ? 0 : quad instanceof ModelQuadViewMutable ? 1 : 2].incrementAndGet();
+		logCalc();
 		LHCEngine engine = LHCEngine.forLevel(minecraft.level);
 		// The tessellated block is usually opaque and carries no light itself:
 		// the face is lit by the cell in front of it (the ground under a lamp,
@@ -125,11 +127,16 @@ public abstract class SodiumLightPipelineMixin {
 				int vanillaByte = minecraft.level.getBrightness(LightLayer.BLOCK, lightPos) << 4;
 				boolean boundSourceCell = com.lighthlib.api.HLightRegistry
 						.entry(minecraft.level.getBlockState(lightPos).getBlock()) != null;
+				// Saturation input: the LHCE 16-bit level normalized to 0..1.
+				// The vanilla-byte brightness curve compresses the share to
+				// near zero over most of the field (byte 60 reads as 0.065),
+				// so surfaces stayed visually their own color.
+				float level = com.lighthlib.client.render.RenderTintContext.levelShare(h);
 				for (int i = 0; i < corners; i++) {
 					int b = lm[i] & 0xFF;
 					if (b > vanillaByte || boundSourceCell) {
 						int tint = com.lighthlib.client.render.RenderTintContext
-								.ambientMergeTint(color, b, lightPos, engine);
+								.ambientMergeTintShare(color, level, lightPos, engine);
 						if (tint == -1) {
 							DIAG[2].incrementAndGet();
 							continue;
@@ -172,8 +179,13 @@ public abstract class SodiumLightPipelineMixin {
 	 *  meshing tints: tinted / lit-but-no-light-cell / vanilla-dominance
 	 *  rejects / tint refused / color white. The first 8 tints log their
 	 *  position, colors and light bytes so a "no visible color" report can be
-	 *  traced to a specific gate. */
+	 *  traced to a specific gate. {@code CALC} counts {@code calculate} calls
+	 *  per quad type (0 = block MutableQuadViewImpl, 1 = fluid ModelQuad, 2 =
+	 *  other) so a fluid that never reaches the tint section is visible.
+	 *  Every line is gated by the shared startup-log switch
+	 *  ({@code config/lighthlib.json}, ModMenu, {@code LightInit.setStartupLog}). */
 	private static final java.util.concurrent.atomic.AtomicLong[] DIAG = newDiag();
+	private static final java.util.concurrent.atomic.AtomicLong[] CALC = newDiag();
 	private static volatile long LAST_LOG;
 	private static volatile long LAST_LOGGED_TINTS;
 
@@ -185,7 +197,39 @@ public abstract class SodiumLightPipelineMixin {
 		return a;
 	}
 
+	/** Logs the per-type {@code calculate} counts once a second while meshing;
+	 *  separate from the tint summary because a fluid that never reaches the
+	 *  tint section would otherwise leave no trace at all. */
+	private static volatile long LAST_CALC_LOG;
+
+	private static void logCalc() {
+		if (!com.lighthlib.engine.LHCEConfig.get().logStartupInfo) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (now - LAST_CALC_LOG > 1000) {
+			LAST_CALC_LOG = now;
+			com.lighthlib.engine.LightHLibEngineLog.LOGGER.info(
+					"[LHLib/Sodium] calculate: block={} fluid={} other={} (pipeline={})",
+					CALC[0].get(), CALC[1].get(), CALC[2].get(), pipelineName());
+		}
+	}
+
+	private static String pipelineName() {
+		StackTraceElement[] st = Thread.currentThread().getStackTrace();
+		for (int i = 2; i < Math.min(st.length, 12); i++) {
+			String c = st[i].getClassName();
+			if (c.endsWith("LightPipeline")) {
+				return c.substring(c.lastIndexOf('.') + 1);
+			}
+		}
+		return "?";
+	}
+
 	private static void logTint(BlockPos lightPos, int color, int tint, int b, int vanillaByte) {
+		if (!com.lighthlib.engine.LHCEConfig.get().logStartupInfo) {
+			return;
+		}
 		long n = DIAG[4].incrementAndGet();
 		if (n <= 8) {
 			com.lighthlib.engine.LightHLibEngineLog.LOGGER.info(

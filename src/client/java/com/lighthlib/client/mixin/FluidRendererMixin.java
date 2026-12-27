@@ -55,9 +55,20 @@ public abstract class FluidRendererMixin {
 		RenderTintContext.end();
 	}
 
-	/** Slot 8 is the vertex's tint argument (the fluid's tint-source color):
-	 *  multiply it by the LHCE color resolved at the tesselated cell. */
-	@ModifyVariable(method = VERTEX_DESCRIPTOR, at = @At("HEAD"), index = 8)
+	/** Slot 5 is the vertex's tint argument (the fluid's tint-source color)
+	 *  in 26.3's {@code vertex(VertexConsumer, x, y, z, color, u, v, light)}:
+	 *  {@code this} occupies slot 0, the VertexConsumer 1, the three float
+	 *  coordinates 2..4, so the int color is slot 5 (light is slot 8 - both
+	 *  are ints, so the slot must be exact). (An earlier build used slot 8
+	 *  from an older signature; Mixin silently skipped it and fluids kept
+	 *  their own color.)
+	 *  Multiply it by the LHCE color resolved at the tesselated cell.
+	 *
+	 *  <p>{@code @At("LOAD")}, not {@code HEAD}: a variable modifier must
+	 *  anchor on an instruction that actually loads the variable; {@code HEAD}
+	 *  scans 0 targets on a private method and {@code defaultRequire} treats
+	 *  that as a critical failure.</p> */
+	@ModifyVariable(method = VERTEX_DESCRIPTOR, at = @At(value = "LOAD", ordinal = 0), index = 5)
 	private int lighthlib$tintFluidVertex(int color) {
 		return RenderTintContext.fluidTint(color);
 	}

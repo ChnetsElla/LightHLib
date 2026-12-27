@@ -23,7 +23,7 @@
 		],
 		"modmenu": [
 			"com.lighthlib.client.compat.ModMenuIntegration"
-		]
+		]${flavor_entrypoints}
 	},
 	"mixins": [
 		"lighthlib.mixins.json",
